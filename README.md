@@ -42,8 +42,9 @@ oops setup codex --write       # and/or: oops setup claude --write
 
 A **turn** is one prompt you sent and everything the agent did for it.
 
-## Why not just git?
+## Why not just ask the agent, or use git?
 
+- **Asking the agent to undo is another turn.** It rewrites the files again from memory, often misses what its shell commands changed, and spends tokens doing it. `oops` puts back the exact bytes, instantly, with no model involved.
 - **Git only knows what you committed.** Agents change files between your commits, many times per prompt. A `git checkout` throws away your own uncommitted edits along with the agent's.
 - **Native undo is partial.** Codex removed `/undo` ([#9203](https://github.com/openai/codex/issues/9203), 500+ 👍). Claude Code's `/rewind` only tracks its own edit tools, not files changed through shell commands ([#87575](https://github.com/anthropics/claude-code/issues/87575)).
 - **`oops` counts only what the agent did.** It compares the project just before and just after each of the agent's tool calls, so edits you make in your editor meanwhile are never treated as the agent's.
@@ -92,11 +93,12 @@ Be clear about this before you rely on it:
 - `setup --write` backs up the config, validates the result (TOML/JSON) before writing, and `setup --remove` takes out exactly what it added.
 - Restores never follow a symlink out of the project.
 - Snapshots older than 7 days are pruned daily (`oops maintain --days N`).
+- Secrets are never snapshotted: `.env` files, private keys (`*.pem`, `*.key`, `id_rsa*`), `.ssh/`, `.aws/`, `.gnupg/`, `.netrc`, `.npmrc` and `.pypirc` are skipped even when a project tracks them, and so are files over 5 MB (`OOPS_MAX_FILE_MB`). Add big generated folders to `.gitignore` so they stay out of snapshots too.
 
 ## Tested with
 
 - Codex CLI 0.160.1 and Claude Code 2.1.353 (live runs: the agent deleted a folder and rewrote a file; `oops` restored both while an uncommitted edit stayed intact)
-- macOS and Linux, Python 3.10 to 3.13. Windows is untested.
+- macOS (live runs) and Linux (CI), Python 3.10 to 3.13. Windows is untested.
 
 ## Uninstall
 
