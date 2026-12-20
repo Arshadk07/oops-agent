@@ -85,6 +85,8 @@ Already use [jj](https://github.com/jj-vcs/jj)? It snapshots your working copy t
 
 ## How it works
 
+Full design, with the formal model, proofs and benchmarks up to 100,000 files: **[the oops paper (PDF, 4 pages)](docs/oops-paper.pdf)**.
+
 ```
 your prompt ─▶ snapshot ─▶ agent tool call ─▶ snapshot ─▶ ... ─▶ turn ends
                   │                              │
