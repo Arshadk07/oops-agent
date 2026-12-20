@@ -20,14 +20,47 @@ Undo these 3 changes? [y/N] y
   Changed your mind? oops redo
 ```
 
-## Install
+## Quick start
+
+**1. Install** (Python 3.10+):
 
 ```sh
 pipx install oops-agent        # or: uv tool install oops-agent
-oops setup codex --write       # and/or: oops setup claude --write
 ```
 
-`setup` adds five hooks to the agent's config (with a backup first). Codex asks you to approve new hooks the next time it starts. Then work as usual: there is nothing to remember until you need it.
+**2. Connect it to your agent** (one or both; your config is backed up first):
+
+```sh
+oops setup codex --write
+oops setup claude --write
+```
+
+**3. Start a new agent session** in a git project. Codex asks you once to approve the new hooks: approve the oops ones. Claude Code needs no approval.
+
+**4. Check it's on:**
+
+```sh
+oops status        # "hooks installed", and snapshots appear after the agent's first tool call
+```
+
+That's all. Work as usual; there's nothing to remember until something goes wrong.
+
+**When the agent breaks something**, in a terminal in that project:
+
+```sh
+oops               # shows what it will put back, then asks: press y
+oops redo          # changed your mind? brings the agent's version back
+```
+
+**Try it safely first** (one minute, in a throwaway repo):
+
+```sh
+mkdir try-oops && cd try-oops && git init
+echo "print('my app')" > app.py && git add . && git commit -m start
+echo "my note, not committed" >> app.py
+```
+
+Now open Codex or Claude Code in `try-oops` and ask it to *"delete app.py and create hello.py"*. When it's done, run `oops` and press `y`: `app.py` is back, your uncommitted note included, and `hello.py` is gone.
 
 ## Use
 
@@ -104,7 +137,7 @@ Be clear about this before you rely on it:
 
 ```sh
 oops setup codex --remove      # and/or claude
-pipx uninstall oops-agent
+pipx uninstall oops-agent       # or: uv tool uninstall oops-agent
 rm -rf ~/.local/state/oops-agent
 ```
 
