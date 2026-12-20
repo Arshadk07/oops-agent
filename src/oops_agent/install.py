@@ -19,7 +19,8 @@ TOOL_EVENTS = ("PreToolUse", "PostToolUse")
 # Claude Code tools that can change files. Read-only tools (Read, Grep, Glob, WebFetch...) skip the snapshot.
 CLAUDE_MATCHER = "Edit|Write|MultiEdit|NotebookEdit|Bash|mcp__.*"
 TIMEOUTS = {"SessionStart": 30, "UserPromptSubmit": 15, "PreToolUse": 15, "PostToolUse": 15, "Stop": 15}
-OURS = re.compile(r"""(-m\s+oops_agent|[\\/]oops(\.exe)?["']?|^oops)\s+hook\s+(%s)\b""" % "|".join(HOOK_EVENTS))
+# Matches a parsed command and also raw config text, where the quote after the path is escaped (\").
+OURS = re.compile(r"""(-m\s+oops_agent|[\\/]oops(\.exe)?\\?["']?|^oops)\s+hook\s+(%s)\b""" % "|".join(HOOK_EVENTS))
 BLOCK_BEGIN = "# >>> oops hooks (managed by `oops setup codex --write`) >>>"
 BLOCK_END = "# <<< oops hooks <<<"
 

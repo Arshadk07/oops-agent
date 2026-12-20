@@ -204,3 +204,20 @@ def test_the_saved_config_copies_are_private(tmp_path, monkeypatch):
     install._save_state({"x": {"before": "token = abc", "after": "0"}})
     f = install._state_file()
     assert f.stat().st_mode & 0o077 == 0 and f.parent.stat().st_mode & 0o077 == 0
+
+
+@pytest.mark.parametrize("script", ["/home/me/.local/bin/oops", "C:\\Users\\me\\pipx\\venvs\\oops-agent\\Scripts\\oops.exe"])
+def test_status_sees_hooks_that_start_the_installed_script(homes, monkeypatch, script):
+    # pipx and uv installs start oops through its script, which the configs store with escaped quotes
+    monkeypatch.setattr(install, "launcher", lambda: [script])
+    assert install.installed() == {"codex": False, "claude": False}
+    install.setup("claude")
+    assert install.installed()["claude"]
+    if sys.version_info >= (3, 11):
+        install.setup("codex")
+        assert install.installed() == {"codex": True, "claude": True}
+        install.setup("codex")  # setting up again replaces its own block, it doesn't refuse or duplicate
+        codex, _ = homes
+        assert (codex / "config.toml").read_text().count(install.BLOCK_BEGIN) == 1
+    install.setup("claude", remove=True)
+    assert not install.installed()["claude"]

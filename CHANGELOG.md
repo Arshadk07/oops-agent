@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1
+
+- `oops status` now sees hooks installed with pipx or uv (it read the config's escaped quotes as a different command), and so does setup's check for hooks added by hand.
+- `oops`, `oops undo` and `oops diff` read snapshots under the store lock, so an undo right after a session starts can't collide with the background clean-up.
+
 ## 0.1.0
 
 First release.
