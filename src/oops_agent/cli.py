@@ -148,8 +148,9 @@ def cmd_diff(args) -> int:
         print("  This turn changed no files.")
         return 0
     wins = undo._windows(turn)
-    r = git(["-c", "color.ui=%s" % ("always" if USE_COLOR else "never"), "diff", wins[0][0], wins[-1][1], "--", *ch],
-            env={"GIT_DIR": str(store.gitdir), "GIT_LITERAL_PATHSPECS": "1"})
+    with store.lock():  # reads snapshot contents: see undo.plan()
+        r = git(["-c", "color.ui=%s" % ("always" if USE_COLOR else "never"), "diff", wins[0][0], wins[-1][1], "--", *ch],
+                env={"GIT_DIR": str(store.gitdir), "GIT_LITERAL_PATHSPECS": "1"})
     sys.stdout.write(r.stdout.decode(errors="replace"))
     return 0
 

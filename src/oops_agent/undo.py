@@ -199,6 +199,14 @@ class Plan:
 
 
 def plan(store: Store, turn: Turn, only: list | None = None) -> Plan:
+    """Work out what undoing turn would do. Reads snapshot contents, so it runs under the store
+    lock: maintain() briefly stops borrowing the project's objects while it checks the store is
+    self-contained, and a read during that moment would miss an object."""
+    with store.lock():
+        return _plan(store, turn, only)
+
+
+def _plan(store: Store, turn: Turn, only: list | None = None) -> Plan:
     if only and "" in only:
         only = None  # the whole project
     p = Plan(turn, partial=bool(only))
@@ -301,12 +309,14 @@ def apply(store: Store, p: Plan, force: bool = False) -> dict:
         for path in p.conflicts:
             targets[path] = p.force_targets[path]
     root = store.root
-    blobs = _blobs(store, [sha for path, (mode, sha) in targets.items() if mode])
     key = "undo-%d-%d" % (p.turn.number, int(time.time() * 1000))
     base = {"agent": OOPS, "session": OOPS, "turn": key, "undoes_key": list(p.turn.full_key),
             "partial": p.partial, "tool": "undo", "tool_use_id": key}
     result = {"restored": [], "deleted": [], "skipped": {}}
     with store.lock():
+        # read the old contents under the lock: maintain() briefly stops borrowing the project's
+        # objects while it checks the store is self-contained, and does that under this lock
+        blobs = _blobs(store, [sha for path, (mode, sha) in targets.items() if mode])
         store.snapshot(dict(base, event="pre"))
         # deletions first: a file may sit where a folder has to come back
         for path in sorted((x for x, v in targets.items() if v == ABSENT), key=lambda x: -x.count("/")):
