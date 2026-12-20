@@ -18,6 +18,9 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitcfg))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setenv("NO_COLOR", "1")
+    # hooks start `oops maintain` as a detached process; in tests it would run beside the test and
+    # race the store it checks, so tests call store.maintain() themselves when they need it
+    monkeypatch.setattr(hook, "_spawn", lambda args: None)
     yield
 
 
