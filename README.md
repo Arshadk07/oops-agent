@@ -1,0 +1,111 @@
+# oops
+
+**Ctrl+Z for AI coding agents.** Your agent deleted a folder or rewrote the wrong files? Type `oops` and that turn is taken back, including what shell commands like `rm -rf` did. Your own uncommitted work is never touched.
+
+Works with **Codex CLI** and **Claude Code**. Local, free, no API key, no service to run.
+
+![oops restoring a folder an agent deleted](docs/demo.gif)
+
+<sub>The agent turn in this recording is scripted ([docs/demo_agent.py](docs/demo_agent.py)) so it's reproducible; `README.md` staying modified is the user's own uncommitted note, left alone. Live runs with the real CLIs are under [Tested with](#tested-with).</sub>
+
+```
+$ oops
+Turn 12 · codex · 2 min ago · "the helpers in src/utils are unused, delete them"
+  restore  src/app.py             (changed by the agent)
+  restore  src/utils/helper_1.py  (deleted by the agent)
+  restore  src/utils/helper_2.py  (deleted by the agent)
+  keep     README.md              (changed since this turn; use --force to put it back anyway)
+Undo these 3 changes? [y/N] y
+✓ Done: 3 restored, 0 removed. Nothing else was touched.
+  Changed your mind? oops redo
+```
+
+## Install
+
+```sh
+pipx install oops-agent        # or: uv tool install oops-agent
+oops setup codex --write       # and/or: oops setup claude --write
+```
+
+`setup` adds five hooks to the agent's config (with a backup first). Codex asks you to approve new hooks the next time it starts. Then work as usual: there is nothing to remember until you need it.
+
+## Use
+
+| Command | What it does |
+|---|---|
+| `oops` | Undo the agent's last turn that changed files (asks first; `-y` to skip) |
+| `oops list` | Recent turns: when, which agent, how many files, the prompt |
+| `oops diff [N]` | What turn N changed |
+| `oops undo N` | Undo a specific turn; `--file PATH` for just one file or folder |
+| `oops redo` | Take back your last undo |
+| `oops status` | Hooks, snapshot store, speed |
+
+A **turn** is one prompt you sent and everything the agent did for it.
+
+## Why not just git?
+
+- **Git only knows what you committed.** Agents change files between your commits, many times per prompt. A `git checkout` throws away your own uncommitted edits along with the agent's.
+- **Native undo is partial.** Codex removed `/undo` ([#9203](https://github.com/openai/codex/issues/9203), 500+ 👍). Claude Code's `/rewind` only tracks its own edit tools, not files changed through shell commands ([#87575](https://github.com/anthropics/claude-code/issues/87575)).
+- **`oops` counts only what the agent did.** It compares the project just before and just after each of the agent's tool calls, so edits you make in your editor meanwhile are never treated as the agent's.
+
+Already use [jj](https://github.com/jj-vcs/jj)? It snapshots your working copy too. `oops` is for plain git repos: no workflow change, and it undoes by agent turn.
+
+## How it works
+
+```
+your prompt ─▶ snapshot ─▶ agent tool call ─▶ snapshot ─▶ ... ─▶ turn ends
+                  │                              │
+                  └──── private git store (outside your project) ────┘
+```
+
+- Each hook runs `git add -A` and `git write-tree` into a **separate git database** under `~/.local/state/oops-agent/` (folder permissions 0700). Your project's `.git`, index, branches and stash are never written.
+- Unchanged files are not re-read (git's stat cache), so a snapshot costs about the same as `git status`.
+- The first snapshot borrows your project's own index and objects, then copies what it needs in the background, so later `git gc` in your repo can't break an undo.
+- **Undo is surgical.** For each file the turn changed: if it still looks exactly as the agent left it, it is put back. If you or a later turn changed it since, it is kept and listed (`--force` overrides; `oops redo` brings your version back, because every undo is snapshotted too).
+
+## Speed
+
+Measured with [`bench/speed.py`](bench/speed.py) on an M-series Mac, full hook call including Python start-up:
+
+| Project size | Per tool call (median) | First snapshot |
+|---|---|---|
+| 2,000 files | 85 ms | 0.2 s |
+| 20,000 files | 116 ms | 0.3 s |
+| 50,000 files | 176 ms | 0.5 s |
+
+In Claude Code, read-only tools (Read, Grep, Glob, web) skip the snapshot entirely.
+
+## What it can't undo
+
+Be clear about this before you rely on it:
+
+- **Anything outside the project folder**: databases, deployed servers, `~/.ssh`, cloud resources, git pushes. If an agent drops a production table, `oops` can't help.
+- **Ignored files.** Files matched by `.gitignore` (like `node_modules/`, build output, `.env`) are not snapshotted, so they can't be restored.
+- **Secrets**, on purpose: `.env*`, `*.pem`, `*.key`, SSH keys and similar are never copied, even if your repo tracks them.
+- **Files over 5 MB** (change with `OOPS_MAX_FILE_MB`).
+- **The conversation.** `oops` restores files, not the agent's chat history.
+- Projects that aren't git repos (`git init` first), and folders that are your home directory.
+
+## Safety
+
+- Hooks never block or fail the agent: any problem is written to stderr and `errors.log`, and the tool call goes ahead.
+- `setup --write` backs up the config, validates the result (TOML/JSON) before writing, and `setup --remove` takes out exactly what it added.
+- Restores never follow a symlink out of the project.
+- Snapshots older than 7 days are pruned daily (`oops maintain --days N`).
+
+## Tested with
+
+- Codex CLI 0.160.1 and Claude Code 2.1.353 (live runs: the agent deleted a folder and rewrote a file; `oops` restored both while an uncommitted edit stayed intact)
+- macOS and Linux, Python 3.10 to 3.13. Windows is untested.
+
+## Uninstall
+
+```sh
+oops setup codex --remove      # and/or claude
+pipx uninstall oops-agent
+rm -rf ~/.local/state/oops-agent
+```
+
+## License
+
+MIT. Provided as is, without warranty. Keep committing your work: `oops` is a safety net, not a backup.

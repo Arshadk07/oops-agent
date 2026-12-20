@@ -1,0 +1,389 @@
+"""Add or remove oops's hooks in Codex or Claude Code, safely.
+
+Every write: back up the file first, check the result parses (TOML or JSON) and has exactly our
+hooks, write atomically, and only ever touch what oops added, so `--remove` restores the file.
+"""
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HOOK_EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop")
+TOOL_EVENTS = ("PreToolUse", "PostToolUse")
+# Claude Code tools that can change files. Read-only tools (Read, Grep, Glob, WebFetch...) skip the snapshot.
+CLAUDE_MATCHER = "Edit|Write|MultiEdit|NotebookEdit|Bash|mcp__.*"
+TIMEOUTS = {"SessionStart": 30, "UserPromptSubmit": 15, "PreToolUse": 15, "PostToolUse": 15, "Stop": 15}
+OURS = re.compile(r"""(-m\s+oops_agent|[\\/]oops(\.exe)?["']?|^oops)\s+hook\s+(%s)\b""" % "|".join(HOOK_EVENTS))
+BLOCK_BEGIN = "# >>> oops hooks (managed by `oops setup codex --write`) >>>"
+BLOCK_END = "# <<< oops hooks <<<"
+
+
+class SetupError(Exception):
+    """The config was left unchanged; the message says why."""
+
+
+def codex_home() -> Path:
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+
+
+def claude_dir() -> Path:
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+
+
+def launcher() -> list:
+    """How hooks start oops. `python -m` would put the agent's current folder (the project) first
+    on the import path, so a project with its own `oops_agent/` could run its code. Prefer the
+    installed console script; otherwise run Python isolated (-I)."""
+    exe = Path(sys.executable)
+    for name in ("oops", "oops.exe"):
+        script = exe.parent / name
+        if script.is_file():
+            return [str(script)]
+    found = shutil.which("oops")
+    if found and works([found]):
+        return [str(Path(found).resolve())]
+    return [sys.executable, "-I", "-m", "oops_agent"]
+
+
+def works(cmd: list) -> bool:
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            r = subprocess.run(cmd + ["--version"], cwd=tmp, capture_output=True, text=True, timeout=20)
+        return r.returncode == 0 and r.stdout.startswith("oops ")
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def is_ours(command: str) -> bool:
+    return bool(OURS.search(command or ""))
+
+
+def hook_command(event: str, agent: str) -> str:
+    parts = launcher()
+    quoted = ['"%s"' % parts[0]] + parts[1:]
+    return " ".join(quoted) + " hook %s --agent %s" % (event, agent)
+
+
+def check_interpreter() -> None:
+    if os.environ.get("OOPS_ALLOW_TEMP"):
+        return
+    temporary = ("/uv/cache/", "/.cache/uv/", "/archive-v0/", "/tmp/", "/private/var/folders/", "\\Temp\\")
+    if any(t in sys.executable for t in temporary):
+        raise SetupError("oops is running from a temporary environment (%s); hooks would break when it is "
+                         "cleaned up. Install it for good first: `pipx install oops-agent` or "
+                         "`uv tool install oops-agent`." % sys.executable)
+
+
+# ---------------------------------------------------------------------------- files
+
+
+def _backup(path: Path):
+    if not path.exists():
+        return None
+    dest = path.with_name("%s.bak-oops-%s" % (path.name, dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f")))
+    shutil.copy2(path, dest)
+    return dest
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    path = path.resolve()  # keep a symlinked config (dotfiles repo) a symlink
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".%s." % path.name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        if path.exists():
+            shutil.copymode(path, tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def _show(path: Path) -> str:
+    try:
+        return "~/" + str(path.resolve().relative_to(Path.home().resolve()))
+    except ValueError:
+        return str(path)
+
+
+def _write(path: Path, old: str, new: str, messages: list) -> bool:
+    if new == old:
+        messages.append("%s already up to date." % _show(path))
+        return False
+    backup = _backup(path)
+    _atomic_write(path, new)
+    messages.append("Updated %s%s." % (_show(path), " (backup: %s)" % backup.name if backup else ""))
+    return True
+
+
+# What each config looked like before oops first touched it, and a hash of what oops wrote. If the
+# file is still exactly what oops wrote, --remove puts the original back byte for byte.
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _state_file() -> Path:
+    from .store import home
+    return home() / "installs.json"
+
+
+def _load_state() -> dict:
+    try:
+        data = json.loads(_state_file().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_state(state: dict) -> None:
+    """Saved as 0600 in a 0700 folder: it holds copies of agent config files, which can hold keys."""
+    f = _state_file()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(f.parent, 0o700)
+    fd, tmp = tempfile.mkstemp(prefix=".installs.", dir=f.parent)  # created 0600
+    with os.fdopen(fd, "w", encoding="utf-8") as out:
+        out.write(json.dumps(state, indent=1))
+    os.replace(tmp, f)
+
+
+def _remember(path: Path, old, new: str) -> None:
+    """old is the file's text before this install, or None if it didn't exist."""
+    state = _load_state()
+    key = str(path.resolve())
+    prev = state.get(key)
+    original = prev["before"] if prev and old is not None and _sha(old) == prev.get("after") else old
+    state[key] = {"before": original, "after": _sha(new)}
+    _save_state(state)
+
+
+def _restore_exact(path: Path, messages: list) -> bool:
+    state = _load_state()
+    key = str(path.resolve())
+    entry = state.get(key)
+    if not entry or not path.exists() or _sha(path.read_text(encoding="utf-8")) != entry.get("after"):
+        return False  # changed since oops wrote it: remove only oops's part instead
+    backup = _backup(path)
+    if entry.get("before") is None:
+        path.resolve().unlink()
+        messages.append("Removed %s (oops had created it; backup: %s)." % (_show(path), backup.name))
+    else:
+        _atomic_write(path, entry["before"])
+        messages.append("Restored %s exactly as it was before oops (backup: %s)." % (_show(path), backup.name))
+    del state[key]
+    _save_state(state)
+    return True
+
+
+# ---------------------------------------------------------------------------- codex
+
+
+def codex_block() -> str:
+    parts = []
+    for ev in HOOK_EVENTS:
+        parts.append("[[hooks.%s]]\n[[hooks.%s.hooks]]\ntype = \"command\"\ncommand = %s\ntimeout = %d\n"
+                     % (ev, ev, json.dumps(hook_command(ev, "codex")), TIMEOUTS[ev]))
+    return "\n".join(parts)
+
+
+def _strip_codex_block(text: str) -> str:
+    start = text.find(BLOCK_BEGIN)
+    if start < 0:
+        return text
+    end = text.find(BLOCK_END, start)
+    if end < 0:
+        raise SetupError("config.toml has the start of the oops block but not its end; fix it by hand first.")
+    before = text[:start].rstrip("\n")
+    after = text[end + len(BLOCK_END):].lstrip("\n")
+    if not before:
+        return after
+    return before + "\n" + ("\n" + after if after else "")
+
+
+def _validate_toml(text: str, expect_ours: bool) -> None:
+    try:
+        import tomllib
+    except ModuleNotFoundError:  # Python 3.10
+        if not expect_ours:
+            return
+        raise SetupError("Editing config.toml safely needs Python 3.11+. Run `oops setup codex` and "
+                         "paste the printed hooks yourself.") from None
+    try:
+        cfg = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as e:
+        raise SetupError("The edited config.toml would not be valid TOML (%s); nothing was changed. "
+                         "Run `oops setup codex` and add the hooks by hand." % e) from None
+    found = sum(is_ours(h.get("command", ""))
+                for ev in HOOK_EVENTS for g in cfg.get("hooks", {}).get(ev, []) for h in g.get("hooks", []))
+    if expect_ours and found != len(HOOK_EVENTS):
+        raise SetupError("Check failed: expected %d oops hooks after the edit, found %d; nothing was changed."
+                         % (len(HOOK_EVENTS), found))
+
+
+def install_codex(messages: list) -> None:
+    path = codex_home() / "config.toml"
+    existed = path.exists()
+    old = path.read_text(encoding="utf-8") if existed else ""
+    base = _strip_codex_block(old)
+    if is_ours(base):
+        raise SetupError("%s already has oops hooks added by hand; remove them first." % _show(path))
+    new = (base.rstrip("\n") + "\n\n" if base.strip() else "") + BLOCK_BEGIN + "\n" + codex_block() + BLOCK_END + "\n"
+    _validate_toml(new, expect_ours=True)
+    if _write(path, old, new, messages):
+        _remember(path, old if existed else None, new)
+    messages.append("Next time you start Codex it asks you to review new hooks: approve the oops hooks.")
+
+
+def remove_codex(messages: list) -> None:
+    path = codex_home() / "config.toml"
+    if not path.exists():
+        messages.append("%s does not exist; nothing to remove." % _show(path))
+        return
+    if _restore_exact(path, messages):
+        return
+    old = path.read_text(encoding="utf-8")
+    new = _strip_codex_block(old)
+    _validate_toml(new, expect_ours=False)
+    _write(path, old, new, messages)
+
+
+# ---------------------------------------------------------------------------- claude
+
+
+def _load_claude(path: Path):
+    if not path.exists():
+        return "", {}
+    old = path.read_text(encoding="utf-8")
+    try:
+        data = json.loads(old) if old.strip() else {}
+    except ValueError as e:
+        raise SetupError("%s is not valid JSON (%s); nothing was changed." % (_show(path), e)) from None
+    if not isinstance(data, dict) or not isinstance(data.get("hooks", {}), dict):
+        raise SetupError("%s has an unexpected shape; add the hooks by hand (`oops setup claude`)." % _show(path))
+    return old, data
+
+
+def _without_ours(groups):
+    """Take out only oops's hooks. A group the user shares with them keeps its other hooks."""
+    out = []
+    for g in groups:
+        hooks = g.get("hooks", [])
+        kept = [h for h in hooks if not is_ours(h.get("command", ""))]
+        if len(kept) == len(hooks):
+            out.append(g)
+        elif kept:
+            out.append({**g, "hooks": kept})
+    return out
+
+
+def _dump_like(old: str, data: dict) -> str:
+    """JSON in the file's own style: its indent, its escaping, its final newline."""
+    m = re.search(r'\n([ \t]+)"', old)
+    indent = m.group(1) if m else 2
+    if isinstance(indent, str) and indent.strip(" ") == "":
+        indent = len(indent)
+    ascii_only = "\\u" in old and old.isascii()
+    end = "\n" if old.endswith("\n") or not old else ""
+    return json.dumps(data, indent=indent, ensure_ascii=ascii_only) + end
+
+
+def claude_hooks() -> dict:
+    out = {}
+    for ev in HOOK_EVENTS:
+        group = {"hooks": [{"type": "command", "command": hook_command(ev, "claude"), "timeout": TIMEOUTS[ev]}]}
+        if ev in TOOL_EVENTS:
+            group = {"matcher": CLAUDE_MATCHER, **group}
+        out[ev] = [group]
+    return out
+
+
+def install_claude(messages: list) -> None:
+    path = claude_dir() / "settings.json"
+    existed = path.exists()
+    old, data = _load_claude(path)
+    hooks = data.setdefault("hooks", {})
+    for ev, groups in claude_hooks().items():
+        hooks[ev] = _without_ours(hooks.get(ev, [])) + groups
+    new = _dump_like(old, data)
+    if _write(path, old, new, messages):
+        _remember(path, old if existed else None, new)
+
+
+def _original_hook_keys(path: Path) -> set:
+    """Event keys (and "hooks" itself) the file had before oops first edited it."""
+    entry = _load_state().get(str(path.resolve())) or {}
+    try:
+        orig = json.loads(entry.get("before") or "{}")
+    except ValueError:
+        return set()
+    hooks = orig.get("hooks") if isinstance(orig, dict) else None
+    return ({"hooks"} | set(hooks)) if isinstance(hooks, dict) else set()
+
+
+def remove_claude(messages: list) -> None:
+    path = claude_dir() / "settings.json"
+    if not path.exists():
+        messages.append("%s does not exist; nothing to remove." % _show(path))
+        return
+    if _restore_exact(path, messages):
+        return
+    old, data = _load_claude(path)
+    hooks = data.get("hooks", {})
+    had = _original_hook_keys(path)
+    changed = False
+    for ev in list(hooks):
+        kept = _without_ours(hooks[ev])
+        if kept != hooks[ev]:
+            changed = True
+            if kept or ev in had:
+                hooks[ev] = kept  # a key you had before oops stays, even empty
+            else:
+                del hooks[ev]
+    if changed and "hooks" in data and not hooks and "hooks" not in had:
+        del data["hooks"]
+    if changed:
+        _write(path, old, _dump_like(old, data), messages)
+    else:
+        messages.append("%s has no oops hooks." % _show(path))
+
+
+# ---------------------------------------------------------------------------- entry
+
+
+def installed() -> dict:
+    out = {}
+    p = codex_home() / "config.toml"
+    out["codex"] = p.exists() and is_ours(p.read_text(errors="ignore"))
+    p = claude_dir() / "settings.json"
+    out["claude"] = p.exists() and is_ours(p.read_text(errors="ignore"))
+    return out
+
+
+def printed(agent: str) -> str:
+    """The hooks to paste by hand, for people who'd rather not let a tool edit their config."""
+    if agent == "codex":
+        return "# add to %s\n%s\n%s%s" % (_show(codex_home() / "config.toml"), BLOCK_BEGIN, codex_block(), BLOCK_END)
+    return "// merge into %s\n%s" % (_show(claude_dir() / "settings.json"),
+                                     json.dumps({"hooks": claude_hooks()}, indent=2))
+
+
+def setup(agent: str, remove: bool = False) -> list:
+    messages: list = []
+    if remove:
+        (remove_codex if agent == "codex" else remove_claude)(messages)
+        return messages
+    check_interpreter()
+    if not works(launcher()):
+        raise SetupError("oops could not be started the way hooks would start it (%s). Install it with "
+                         "`pipx install oops-agent` and run setup again." % " ".join(launcher()))
+    (install_codex if agent == "codex" else install_claude)(messages)
+    return messages

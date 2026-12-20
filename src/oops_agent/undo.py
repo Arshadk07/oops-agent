@@ -1,0 +1,395 @@
+"""Turns, what each one changed, and putting it back.
+
+A turn is one prompt and everything the agent did for it. What the agent changed is measured
+only inside its tool calls: the snapshot just before a tool runs against the one just after.
+Edits you make between tool calls, or after the turn, are not counted as the agent's.
+
+Undoing a turn restores each file it changed, but only if the file still looks exactly as the
+agent left it. If you (or a later turn) edited it since, the file is left alone and reported.
+"""
+import contextlib
+import hashlib
+import os
+import stat
+import sys
+import tempfile
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .store import Store, git
+
+ABSENT = ("", "")  # (mode, sha) of a path that does not exist
+OOPS = "oops"
+
+
+@dataclass
+class Turn:
+    number: int
+    agent: str
+    session: str
+    key: str
+    records: list = field(default_factory=list)
+
+    @property
+    def prompt(self) -> str:
+        for r in self.records:
+            if r.get("prompt"):
+                return r["prompt"]
+        return ""
+
+    @property
+    def started(self) -> float:
+        return self.records[0]["ts"]
+
+    @property
+    def undoes(self):
+        """The key of the turn this undo turn took back (None for agent turns)."""
+        k = self.records[0].get("undoes_key")
+        return tuple(k) if k else None
+
+    @property
+    def partial(self) -> bool:
+        return bool(self.records[0].get("partial"))
+
+    @property
+    def full_key(self) -> tuple:
+        return (self.agent, self.session, self.key)
+
+
+def turns(store: Store) -> list:
+    """All turns in the order they started."""
+    order, by_key = [], {}
+    for r in store.records():
+        if r.get("event") == "start":
+            continue
+        k = (r.get("agent"), r.get("session"), r.get("turn"))
+        if k not in by_key:  # numbered by its first snapshot, so maintenance never renumbers a turn
+            by_key[k] = Turn(r["id"], r.get("agent", "?"), r.get("session", ""), r.get("turn", ""))
+            order.append(by_key[k])
+        by_key[k].records.append(r)
+    return order
+
+
+def _windows(turn: Turn, all_records: list | None = None) -> list:
+    """(before_commit, after_commit, started_ts, before_id, after_id) for every tool call in the turn.
+
+    A tool call without its PostToolUse (it failed, or you pressed Esc) ends at the turn's next
+    snapshot. If the turn has none, the call is dropped: ending it at a later turn's snapshot
+    would count everything you did in between as the agent's."""
+    out, used = [], set()
+    recs = turn.records
+    for i, r in enumerate(recs):
+        if r.get("event") != "pre":
+            continue
+        end = None
+        tid = r.get("tool_use_id")
+        for j in range(i + 1, len(recs)):
+            if recs[j].get("event") == "post" and tid and recs[j].get("tool_use_id") == tid and j not in used:
+                end = recs[j]
+                used.add(j)
+                break
+        if end is None:
+            later = [x for x in recs[i + 1:] if x.get("event") in ("pre", "post", "stop")]
+            end = later[0] if later else None
+        if end is not None:
+            out.append((r["commit"], end["commit"], r.get("ts", 0), r["id"], end["id"]))
+    return out
+
+
+def _raw_diff(store: Store, a: str, b: str) -> list:
+    """[(path, (old_mode, old_sha), (new_mode, new_sha))] between two snapshots."""
+    if a == b:
+        return []
+    r = git(["diff-tree", "-r", "-z", "--no-renames", "--raw", "--no-abbrev", a, b],
+            env={"GIT_DIR": str(store.gitdir)})
+    parts = r.stdout.decode("utf-8", errors="surrogateescape").split("\0")
+    out = []
+    i = 0
+    while i < len(parts) - 1:
+        meta = parts[i]
+        if not meta.startswith(":"):
+            i += 1
+            continue
+        old_mode, new_mode, old_sha, new_sha, _status = meta[1:].split(" ")
+        path = parts[i + 1]
+        old = ABSENT if old_mode == "000000" else (old_mode, old_sha)
+        new = ABSENT if new_mode == "000000" else (new_mode, new_sha)
+        out.append((path, old, new))
+        i += 2
+    return out
+
+
+@dataclass
+class Change:
+    before: tuple
+    after: tuple
+    since: float  # when the first tool call that touched it started
+    interleaved: bool = False  # someone else changed it between two of the agent's tool calls
+
+
+def details(store: Store, turn: Turn) -> dict:
+    """{path: Change} for everything the agent changed during the turn's tool calls."""
+    result, ended = {}, {}
+    for a, b, ts, start_id, end_id in _windows(turn):
+        for path, old, new in _raw_diff(store, a, b):
+            ch = result.get(path)
+            if ch is None:
+                result[path] = Change(old, new, ts)
+            else:
+                # Changed between two of the agent's tool calls, by someone else. Tool calls that
+                # ran in parallel overlap, so a difference there proves nothing.
+                if old != ch.after and start_id > ended[path]:
+                    ch.interleaved = True
+                ch.after = new  # keep the earliest before, the latest after
+            ended[path] = max(ended.get(path, 0), end_id)
+    return {p: ch for p, ch in result.items() if ch.before != ch.after or ch.interleaved}
+
+
+def changes(store: Store, turn: Turn, all_records: list | None = None) -> dict:
+    """{path: (before, after)}: what the agent changed during the turn's tool calls."""
+    return {p: (ch.before, ch.after) for p, ch in details(store, turn).items()}
+
+
+def blob_sha(data: bytes) -> str:
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def current(root: Path, path: str):
+    """(mode, sha) of a path in the working tree right now, the way the snapshots record it.
+    A path under a symlinked folder doesn't exist as far as git is concerned (git records the
+    link, not what it points to), so it is ABSENT here too."""
+    full = root / path
+    d = full.parent
+    while d != root and root in d.parents:
+        if d.is_symlink():
+            return ABSENT
+        d = d.parent
+    try:
+        st = os.lstat(full)
+    except (FileNotFoundError, NotADirectoryError):
+        return ABSENT
+    if stat.S_ISLNK(st.st_mode):
+        return ("120000", blob_sha(os.fsencode(os.readlink(full))))
+    if stat.S_ISDIR(st.st_mode):
+        return ("040000", "dir")
+    with open(full, "rb") as f:
+        data = f.read()
+    return (_file_mode(st.st_mode), blob_sha(data))
+
+
+def _file_mode(st_mode: int) -> str:
+    if sys.platform == "win32":  # Windows has no executable bit; git records 100644 there
+        return "100644"
+    return "100755" if st_mode & stat.S_IXUSR else "100644"
+
+
+@dataclass
+class Plan:
+    turn: Turn
+    restore: dict = field(default_factory=dict)  # path -> (mode, sha) to put back; ABSENT means delete
+    conflicts: dict = field(default_factory=dict)  # path -> reason
+    already: list = field(default_factory=list)
+    partial: bool = False  # only some files were asked for (--file)
+    force_targets: dict = field(default_factory=dict)  # conflicts -> what --force puts back
+
+    @property
+    def empty(self) -> bool:
+        return not self.restore and not self.conflicts
+
+
+def plan(store: Store, turn: Turn, only: list | None = None) -> Plan:
+    if only and "" in only:
+        only = None  # the whole project
+    p = Plan(turn, partial=bool(only))
+    all_details = details(store, turn)
+    changed_ignores = {path for path, ch in all_details.items()
+                       if (path == ".gitignore" or path.endswith("/.gitignore")) and _unignores(store, ch)}
+    for path, ch in sorted(all_details.items()):
+        if only and not any(path == o or path.startswith(o.rstrip("/") + "/") for o in only):
+            continue
+        if ch.after[0] == "160000" or ch.before[0] == "160000":
+            continue  # submodules are not ours to change
+        p.force_targets[path] = ch.before
+        now = current(store.root, path)
+        if ch.interleaved:
+            p.conflicts[path] = "also edited between the agent's steps; putting it back would lose that edit"
+        elif now == ch.before:
+            p.already.append(path)
+        elif now == ch.after:
+            why = _unsafe_delete(store, path, ch, changed_ignores) if ch.before == ABSENT else None
+            if why:
+                p.conflicts[path] = why
+            else:
+                p.restore[path] = ch.before
+        else:
+            p.conflicts[path] = "changed since this turn" if now != ABSENT else "deleted since this turn"
+    _folders_in_the_way(store.root, p)
+    return p
+
+
+def _unignores(store: Store, ch: Change) -> bool:
+    """Could this .gitignore change have made hidden files visible? Only if a rule went away or a
+    `!` rule arrived; a turn that only adds ignore rules (dist/, .venv/) hides more, never less."""
+    def lines(side):
+        if side == ABSENT:
+            return set()
+        data = git(["cat-file", "blob", side[1]], env={"GIT_DIR": str(store.gitdir)}).stdout
+        return {ln.strip() for ln in data.decode("utf-8", "replace").splitlines() if ln.strip() and not ln.startswith("#")}
+    old, new = lines(ch.before), lines(ch.after)
+    return bool(old - new) or any(ln.startswith("!") for ln in new - old)
+
+
+def _unsafe_delete(store: Store, path: str, ch: Change, changed_ignores: set):
+    """Reasons not to delete a file the snapshots say the agent created. Snapshots skip ignored
+    and oversized files, so "absent before" can also mean "there, but not captured"."""
+    if store.was_too_big(path):
+        return "was too big to snapshot, so its earlier version wasn't saved"
+    try:
+        made = os.lstat(store.root / path).st_ctime
+    except OSError:
+        return None
+    if made < ch.since - 1:
+        return "was here before this turn (hidden from snapshots then)"
+    for ig in changed_ignores:
+        folder = ig[: -len(".gitignore")]
+        if path.startswith(folder):
+            return "the agent also changed %s, so this file may have been here before" % ig
+    return None
+
+
+def _folders_in_the_way(root: Path, p: Plan) -> None:
+    """The agent turned a file into a folder (f -> f/x). Once the files it created inside are
+    removed, the folder is gone and the file can come back."""
+    deleting = {path for path, target in p.restore.items() if target == ABSENT}
+    for path in list(p.conflicts):
+        full = root / path
+        if not (full.is_dir() and not full.is_symlink()) or p.force_targets.get(path) == ABSENT:
+            continue
+        inside = []
+        for dirpath, dirnames, filenames in os.walk(full):
+            rel = Path(dirpath).relative_to(root).as_posix()
+            inside += ["%s/%s" % (rel, n) for n in filenames]
+            inside += ["%s/%s" % (rel, n) for n in dirnames if (Path(dirpath) / n).is_symlink()]
+        if all(x in deleting for x in inside):
+            p.restore[path] = p.force_targets[path]
+            del p.conflicts[path]
+
+
+def _inside(root: Path, target: Path) -> bool:
+    """Is target inside root once every existing symlink on the way is followed?"""
+    parent = target.parent
+    try:
+        resolved = parent.resolve()
+    except OSError:
+        return False
+    return resolved == root or root in resolved.parents
+
+
+def _blobs(store: Store, shas: list) -> dict:
+    out = {}
+    for sha in set(shas):
+        out[sha] = git(["cat-file", "blob", sha], env={"GIT_DIR": str(store.gitdir)}).stdout
+    return out
+
+
+def apply(store: Store, p: Plan, force: bool = False) -> dict:
+    """Put the files back. Takes a snapshot before and after, so this undo can itself be undone
+    (`oops redo`). Returns {"restored": [...], "deleted": [...], "skipped": {...}}."""
+    targets = dict(p.restore)
+    if force:
+        for path in p.conflicts:
+            targets[path] = p.force_targets[path]
+    root = store.root
+    blobs = _blobs(store, [sha for path, (mode, sha) in targets.items() if mode])
+    key = "undo-%d-%d" % (p.turn.number, int(time.time() * 1000))
+    base = {"agent": OOPS, "session": OOPS, "turn": key, "undoes_key": list(p.turn.full_key),
+            "partial": p.partial, "tool": "undo", "tool_use_id": key}
+    result = {"restored": [], "deleted": [], "skipped": {}}
+    with store.lock():
+        store.snapshot(dict(base, event="pre"))
+        # deletions first: a file may sit where a folder has to come back
+        for path in sorted((x for x, v in targets.items() if v == ABSENT), key=lambda x: -x.count("/")):
+            full = root / path
+            if not _inside(root, full):
+                result["skipped"][path] = "outside the project through a symlink"
+                continue
+            try:
+                if full.is_dir() and not full.is_symlink():
+                    result["skipped"][path] = "is now a folder"
+                    continue
+                full.unlink()
+                result["deleted"].append(path)
+                _prune_empty_dirs(root, full.parent)
+            except FileNotFoundError:
+                result["deleted"].append(path)
+            except OSError as e:
+                result["skipped"][path] = str(e)
+        for path, (mode, sha) in sorted(targets.items()):
+            if mode == "":
+                continue
+            if not _inside(root, root / path):  # checked now: the deletions above may have removed a link
+                result["skipped"][path] = "outside the project through a symlink"
+                continue
+            try:
+                _write(root / path, mode, blobs[sha])
+                result["restored"].append(path)
+            except OSError as e:
+                result["skipped"][path] = str(e)
+        store.snapshot(dict(base, event="post"))
+    return result
+
+
+def _write(full: Path, mode: str, data: bytes) -> None:
+    full.parent.mkdir(parents=True, exist_ok=True)
+    if full.is_symlink() or (full.exists() and not full.is_dir()):
+        full.unlink()
+    elif full.is_dir():
+        raise OSError("a folder is in the way")
+    if mode == "120000":
+        os.symlink(os.fsdecode(data), full)
+        return
+    # a fresh, randomly named temp file (O_EXCL: never follows a link planted at a guessable name)
+    fd, tmp = tempfile.mkstemp(prefix=".%s." % full.name, suffix=".oops-tmp", dir=full.parent)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            umask = os.umask(0)
+            os.umask(umask)
+            os.fchmod(f.fileno(), (0o777 if mode == "100755" else 0o666) & ~umask)
+        os.replace(tmp, full)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def _prune_empty_dirs(root: Path, d: Path) -> None:
+    while d != root and root in d.parents:
+        try:
+            d.rmdir()
+        except OSError:
+            return
+        d = d.parent
+
+
+def undone_turns(all_turns: list) -> set:
+    """Numbers of the turns whose changes are currently undone.
+
+    An undo is itself a turn, so it can be undone too (that's `oops redo`). A turn is undone when
+    at least one full undo of it is still in effect, i.e. has not been undone itself. An undo of
+    only some files (--file) leaves the turn open, so plain `oops` finishes it."""
+    by_key = {t.full_key: t for t in all_turns}
+    undoers = {}
+    for t in all_turns:
+        if t.agent == OOPS and t.undoes and not t.partial:
+            undoers.setdefault(t.undoes, []).append(t.full_key)
+    memo = {}
+
+    def is_undone(k):
+        if k not in memo:
+            memo[k] = False  # a cycle can only come from a damaged log: treat it as not undone
+            memo[k] = any(not is_undone(u) for u in undoers.get(k, []))
+        return memo[k]
+
+    return {by_key[k].number for k in by_key if is_undone(k)}

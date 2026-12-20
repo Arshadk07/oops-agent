@@ -1,0 +1,206 @@
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+import pytest
+
+from oops_agent import cli, install, undo
+
+
+def oops(args, cwd, env_extra=None, input=None):
+    env = {**os.environ, **(env_extra or {})}
+    return subprocess.run([sys.executable, "-m", "oops_agent", *args], cwd=cwd, env=env,
+                          capture_output=True, text=True, input=input)
+
+
+def test_oops_y_undoes_the_last_turn_and_redo_puts_it_back(project, agent):
+    agent.prompt("clean up the utils folder")
+    agent.tool(lambda: shutil.rmtree(project / "src" / "utils"))
+    agent.stop()
+
+    r = oops(["list"], project)
+    assert "clean up the utils folder" in r.stdout and "5" in r.stdout
+
+    r = oops(["diff"], project)
+    assert "deleted file mode" in r.stdout
+
+    r = oops(["-y"], project)
+    assert r.returncode == 0, r.stderr
+    assert "5 restored" in r.stdout and (project / "src" / "utils" / "u4.py").exists()
+
+    r = oops(["list"], project)
+    assert "(undone)" in r.stdout
+
+    r = oops(["redo", "-y"], project)
+    assert r.returncode == 0, r.stderr
+    assert not (project / "src" / "utils").exists()
+
+
+def test_without_a_terminal_it_asks_for_y_and_changes_nothing(project, agent):
+    agent.prompt("x")
+    agent.tool(lambda: (project / "README.md").unlink())
+    agent.stop()
+    r = oops([], project, input="")
+    assert r.returncode == 1 and "add -y" in r.stderr
+    assert not (project / "README.md").exists()
+
+
+def test_undo_skips_turns_that_changed_nothing(project, agent):
+    agent.prompt("edit readme")
+    agent.tool(lambda: (project / "README.md").write_text("x\n"))
+    agent.stop()
+    agent.prompt("just a question, no edits")
+    agent.tool(lambda: None)
+    agent.stop()
+    r = oops(["-y"], project)
+    assert "edit readme" in r.stdout
+    assert (project / "README.md").read_text() == "# demo\n"
+
+
+def test_only_one_file(project, agent):
+    agent.prompt("x")
+    agent.tool(lambda: [(project / "README.md").unlink(), (project / "src" / "app.py").unlink()])
+    agent.stop()
+    r = oops(["undo", "--file", "README.md", "-y"], project)
+    assert r.returncode == 0
+    assert (project / "README.md").exists() and not (project / "src" / "app.py").exists()
+
+
+def test_outside_a_project(tmp_path):
+    r = oops(["list"], tmp_path)
+    assert r.returncode != 0 and "git project" in r.stderr
+
+
+def test_status(project, agent):
+    r = oops(["status"], project)
+    assert "store" in r.stdout and "hooks" in r.stdout
+
+
+# ------------------------------------------------------------------------------ setup
+
+
+@pytest.fixture
+def homes(tmp_path, monkeypatch):
+    codex, claude = tmp_path / "codex", tmp_path / "claude"
+    codex.mkdir()
+    claude.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(codex))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude))
+    monkeypatch.setattr(install, "check_interpreter", lambda: None)
+    monkeypatch.setattr(install, "works", lambda cmd: True)
+    return codex, claude
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="TOML validation needs tomllib")
+def test_codex_setup_and_remove_restore_the_file_exactly(homes):
+    codex, _ = homes
+    original = 'model = "x"\n\n[hooks]\n\n[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = "command"\ncommand = "mine"\n'
+    (codex / "config.toml").write_text(original)
+    install.setup("codex")
+    import tomllib
+    cfg = tomllib.loads((codex / "config.toml").read_text())
+    assert len(cfg["hooks"]["PreToolUse"]) == 1
+    assert [h["command"] for g in cfg["hooks"]["Stop"] for h in g["hooks"]][0] == "mine"
+    install.setup("codex")  # idempotent
+    assert (codex / "config.toml").read_text().count(install.BLOCK_BEGIN) == 1
+    install.setup("codex", remove=True)
+    assert (codex / "config.toml").read_text() == original
+    assert list(codex.glob("config.toml.bak-oops-*"))
+
+
+def test_claude_setup_keeps_your_hooks_and_remove_restores(homes):
+    _, claude = homes
+    mine = {"model": "x", "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "mine"}]}]}}
+    (claude / "settings.json").write_text(json.dumps(mine, indent=2) + "\n")
+    install.setup("claude")
+    data = json.loads((claude / "settings.json").read_text())
+    pre = data["hooks"]["PreToolUse"]
+    assert pre[0]["hooks"][0]["command"] == "mine" and install.is_ours(pre[1]["hooks"][0]["command"])
+    assert pre[1]["matcher"] == install.CLAUDE_MATCHER
+    install.setup("claude", remove=True)
+    assert json.loads((claude / "settings.json").read_text()) == mine
+
+
+def test_broken_settings_are_left_alone(homes):
+    _, claude = homes
+    (claude / "settings.json").write_text("{not json")
+    with pytest.raises(install.SetupError):
+        install.setup("claude")
+    assert (claude / "settings.json").read_text() == "{not json"
+
+
+def test_printed_hooks_for_manual_setup(homes):
+    assert "[[hooks.PreToolUse]]" in install.printed("codex")
+    assert '"PostToolUse"' in install.printed("claude")
+
+
+def test_file_paths_are_relative_to_where_you_are(project, agent, monkeypatch):
+    agent.prompt("x")
+    agent.tool(lambda: ((project / "src" / "app.py").write_text("x\n"), (project / "README.md").write_text("y\n")))
+    agent.stop()
+    monkeypatch.chdir(project / "src")
+    assert cli.main(["undo", "--file", "app.py", "-y"]) == 0
+    assert (project / "src" / "app.py").read_text() == "import utils\n"
+    assert (project / "README.md").read_text() == "y\n"
+
+
+def test_store_errors_are_a_message_not_a_traceback(project, agent, monkeypatch, capsys):
+    from oops_agent.store import StoreError
+    agent.prompt("x")
+    agent.tool(lambda: (project / "README.md").write_text("y\n"))
+    monkeypatch.chdir(project)
+    def boom(*a, **k):
+        raise StoreError("git cat-file failed: bad file")
+    monkeypatch.setattr(undo, "apply", boom)
+    assert cli.main(["-y"]) == 2
+    assert "oops: git cat-file failed" in capsys.readouterr().err
+
+
+def test_claude_remove_restores_byte_for_byte(homes):
+    _, claude = homes
+    original = '{\n    "model": "caf\\u00e9",\n    "hooks": {\n        "Stop": []\n    }\n}'
+    (claude / "settings.json").write_text(original)
+    install.setup("claude")
+    install.setup("claude", remove=True)
+    assert (claude / "settings.json").read_text() == original
+
+
+def test_claude_remove_after_your_own_edits_keeps_them_and_your_shared_group(homes):
+    _, claude = homes
+    (claude / "settings.json").write_text('{\n  "hooks": {\n    "Stop": []\n  }\n}\n')
+    install.setup("claude")
+    data = json.loads((claude / "settings.json").read_text())
+    data["hooks"]["PreToolUse"][0]["hooks"].append({"type": "command", "command": "mine"})
+    data["theme"] = "dark"
+    (claude / "settings.json").write_text(json.dumps(data, indent=2) + "\n")
+    install.setup("claude", remove=True)
+    after = json.loads((claude / "settings.json").read_text())
+    assert after["theme"] == "dark" and after["hooks"]["Stop"] == []
+    assert [h["command"] for h in after["hooks"]["PreToolUse"][0]["hooks"]] == ["mine"]
+    assert not install.is_ours((claude / "settings.json").read_text())
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="TOML validation needs tomllib")
+def test_codex_remove_of_a_file_oops_created_deletes_it(homes):
+    codex, _ = homes
+    install.setup("codex")
+    install.setup("codex", remove=True)
+    assert not (codex / "config.toml").exists()
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="TOML validation needs tomllib")
+def test_codex_remove_keeps_a_missing_final_newline(homes):
+    codex, _ = homes
+    (codex / "config.toml").write_text('model = "x"')
+    install.setup("codex")
+    install.setup("codex", remove=True)
+    assert (codex / "config.toml").read_text() == 'model = "x"'
+
+
+def test_the_saved_config_copies_are_private(tmp_path, monkeypatch):
+    monkeypatch.setenv("OOPS_HOME", str(tmp_path / "home"))
+    install._save_state({"x": {"before": "token = abc", "after": "0"}})
+    f = install._state_file()
+    assert f.stat().st_mode & 0o077 == 0 and f.parent.stat().st_mode & 0o077 == 0

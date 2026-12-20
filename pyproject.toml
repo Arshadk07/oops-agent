@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "oops-agent"
+version = "0.1.0"
+description = "Undo for AI coding agents: take back one bad Codex or Claude Code turn, even rm -rf, without touching your own work."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [{ name = "Arshad Mohammad" }]
+keywords = ["codex", "claude-code", "ai-agents", "undo", "checkpoint", "rewind", "git", "developer-tools"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Topic :: Software Development :: Version Control :: Git",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/Arshadk07/oops-agent"
+Issues = "https://github.com/Arshadk07/oops-agent/issues"
+
+[project.scripts]
+oops = "oops_agent.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 130
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "I", "UP", "BLE"]
+ignore = ["UP031"]  # %-formatting is used deliberately for CLI lines
+
+[tool.ruff.lint.per-file-ignores]
+"src/oops_agent/hook.py" = ["BLE001"]  # a hook must never crash the agent
+"tests/*" = ["BLE001"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,29 @@
+name: Bug report
+description: Something oops did wrong, or didn't do
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The agent's action (command or edit), then the oops commands you ran.
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: "`oops --version`, your agent and its version, OS, `git --version`"
+    validations:
+      required: true
+  - type: textarea
+    id: status
+    attributes:
+      label: Output of `oops status`
+      render: text

@@ -1,0 +1,361 @@
+import os
+import shutil
+import stat
+import sys
+
+import pytest
+from conftest import Agent, run
+
+from oops_agent import undo
+from oops_agent.store import Store, project_root
+
+
+def last_turn(project):
+    store = Store(project_root(str(project)))
+    turns = [t for t in undo.turns(store) if t.agent != undo.OOPS]
+    return store, turns[-1]
+
+
+def undo_last(project, force=False):
+    store, turn = last_turn(project)
+    p = undo.plan(store, turn)
+    return p, undo.apply(store, p, force=force)
+
+
+# ----------------------------------------------------------------------------- the launch gate
+
+
+def test_rm_rf_comes_back_and_your_uncommitted_work_is_untouched(project, agent):
+    # your own work in progress, never committed
+    (project / "README.md").write_text("# demo\nmy notes, not committed\n")
+    (project / "scratch.txt").write_text("my untracked file\n")
+    agent.prompt("clean up the utils folder")
+    agent.tool(lambda: shutil.rmtree(project / "src" / "utils"))
+    agent.stop()
+    assert not (project / "src" / "utils").exists()
+
+    p, r = undo_last(project)
+
+    assert sorted(r["restored"]) == ["src/utils/u%d.py" % i for i in range(5)]
+    assert (project / "src" / "utils" / "u3.py").read_text() == "def f3():\n    return 3\n"
+    assert (project / "README.md").read_text() == "# demo\nmy notes, not committed\n"
+    assert (project / "scratch.txt").read_text() == "my untracked file\n"
+
+
+def test_your_edits_between_tool_calls_are_not_counted_as_the_agents(project, agent):
+    agent.prompt("refactor")
+    agent.tool(lambda: (project / "src" / "app.py").write_text("import utils  # agent\n"))
+    (project / "README.md").write_text("# edited by me while the agent was thinking\n")
+    agent.tool(lambda: (project / "src" / "utils" / "u0.py").unlink())
+    agent.stop()
+
+    store, turn = last_turn(project)
+    assert sorted(undo.changes(store, turn)) == ["src/app.py", "src/utils/u0.py"]
+    undo.apply(store, undo.plan(store, turn))
+    assert (project / "README.md").read_text() == "# edited by me while the agent was thinking\n"
+    assert (project / "src" / "app.py").read_text() == "import utils\n"
+    assert (project / "src" / "utils" / "u0.py").exists()
+
+
+def test_a_file_you_edited_after_the_turn_is_kept_not_overwritten(project, agent):
+    agent.prompt("edit app")
+    agent.tool(lambda: (project / "src" / "app.py").write_text("agent version\n"))
+    agent.stop()
+    (project / "src" / "app.py").write_text("my fix on top of the agent's version\n")
+
+    p, r = undo_last(project)
+    assert "src/app.py" in p.conflicts
+    assert r["restored"] == []
+    assert (project / "src" / "app.py").read_text() == "my fix on top of the agent's version\n"
+
+
+def test_force_overwrites_and_redo_brings_your_version_back(project, agent):
+    agent.prompt("edit app")
+    agent.tool(lambda: (project / "src" / "app.py").write_text("agent version\n"))
+    agent.stop()
+    (project / "src" / "app.py").write_text("mine\n")
+
+    store, turn = last_turn(project)
+    undo.apply(store, undo.plan(store, turn), force=True)
+    assert (project / "src" / "app.py").read_text() == "import utils\n"
+
+    undo_turn = undo.turns(store)[-1]
+    assert undo_turn.agent == undo.OOPS
+    undo.apply(store, undo.plan(store, undo_turn))  # redo
+    assert (project / "src" / "app.py").read_text() == "mine\n"
+
+
+def test_files_the_agent_created_are_removed_with_their_empty_folders(project, agent):
+    def create():
+        (project / "src" / "new" / "deep").mkdir(parents=True)
+        (project / "src" / "new" / "deep" / "x.py").write_text("x\n")
+        (project / "notes.md").write_text("agent notes\n")
+    agent.prompt("scaffold")
+    agent.tool(create)
+    agent.stop()
+
+    p, r = undo_last(project)
+    assert sorted(r["deleted"]) == ["notes.md", "src/new/deep/x.py"]
+    assert not (project / "src" / "new").exists()
+    assert (project / "src" / "utils").exists()
+
+
+def test_undo_twice_and_redo(project, agent):
+    agent.prompt("one")
+    agent.tool(lambda: (project / "README.md").write_text("v1\n"))
+    agent.stop()
+    agent.prompt("two")
+    agent.tool(lambda: (project / "README.md").write_text("v2\n"))
+    agent.stop()
+    store = Store(project_root(str(project)))
+    t1, t2 = [t for t in undo.turns(store) if t.agent != undo.OOPS]
+
+    undo.apply(store, undo.plan(store, t2))
+    assert (project / "README.md").read_text() == "v1\n"
+    undo.apply(store, undo.plan(store, t1))
+    assert (project / "README.md").read_text() == "# demo\n"
+    assert undo.undone_turns(undo.turns(store)) >= {t1.number, t2.number}
+
+    last_undo = undo.turns(store)[-1]
+    undo.apply(store, undo.plan(store, last_undo))  # redo turn one
+    assert (project / "README.md").read_text() == "v1\n"
+    assert t1.number not in undo.undone_turns(undo.turns(store))
+
+
+def test_older_turn_whose_file_a_later_turn_changed_is_a_conflict(project, agent):
+    agent.prompt("one")
+    agent.tool(lambda: (project / "README.md").write_text("v1\n"))
+    agent.stop()
+    agent.prompt("two")
+    agent.tool(lambda: (project / "README.md").write_text("v2\n"))
+    agent.stop()
+    store = Store(project_root(str(project)))
+    t1 = [t for t in undo.turns(store) if t.agent != undo.OOPS][0]
+    p = undo.plan(store, t1)
+    assert list(p.conflicts) == ["README.md"]
+
+
+def test_executable_bit_and_binary_content_survive(project, agent):
+    script = project / "run.sh"
+    script.write_bytes(b"#!/bin/sh\necho \x00\xff binary\n")
+    script.chmod(0o755)
+    agent.prompt("delete script")
+    agent.tool(lambda: script.unlink())
+    agent.stop()
+    undo_last(project)
+    assert script.read_bytes() == b"#!/bin/sh\necho \x00\xff binary\n"
+    assert script.stat().st_mode & stat.S_IXUSR
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_symlink_restored_as_a_link(project, agent):
+    (project / "link").symlink_to("README.md")
+    agent.prompt("rm link")
+    agent.tool(lambda: (project / "link").unlink())
+    agent.stop()
+    undo_last(project)
+    assert os.readlink(project / "link") == "README.md"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_never_writes_outside_the_project_through_a_symlinked_folder(project, agent, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    agent.prompt("make file")
+    agent.tool(lambda: (project / "src" / "gen.py").write_text("gen\n"))
+    agent.tool(lambda: (project / "src" / "gen.py").unlink())
+    agent.stop()
+    store = Store(project_root(str(project)))
+    turn = [t for t in undo.turns(store) if t.agent != undo.OOPS][-1]
+    # someone swaps src/ for a link pointing outside before the undo
+    shutil.move(str(project / "src"), str(tmp_path / "src-moved"))
+    (project / "src").symlink_to(outside)
+    p = undo.plan(store, turn)
+    r = undo.apply(store, p, force=True)
+    assert list(outside.iterdir()) == []
+    assert all("symlink" in why for why in r["skipped"].values())
+
+
+def test_already_undone_turn_has_nothing_to_do(project, agent):
+    agent.prompt("x")
+    agent.tool(lambda: (project / "README.md").write_text("x\n"))
+    agent.stop()
+    undo_last(project)
+    store, turn = last_turn(project)
+    p = undo.plan(store, turn)
+    assert p.empty and p.already == ["README.md"]
+
+
+def test_claude_turns_are_counted_from_prompts(project):
+    a = Agent(project, agent="claude")
+    a.start()
+    a.prompt("first")
+    a.tool(lambda: (project / "a.txt").write_text("a\n"), name="Write")
+    a.stop()
+    a.prompt("second")
+    a.tool(lambda: (project / "b.txt").write_text("b\n"), name="Bash")
+    a.stop()
+    store = Store(project_root(str(project)))
+    ts = undo.turns(store)
+    assert [t.prompt for t in ts] == ["first", "second"]
+    assert list(undo.changes(store, ts[1])) == ["b.txt"]
+
+
+def test_missing_post_hook_falls_back_to_the_next_snapshot(project, agent):
+    from oops_agent import hook
+    agent.prompt("crash")
+    hook.handle("PreToolUse", "codex", agent.payload(tool_name="shell", tool_input={}, tool_use_id="t1"))
+    (project / "README.md").write_text("half-written\n")
+    agent.stop()  # the tool died: no PostToolUse
+    store, turn = last_turn(project)
+    assert list(undo.changes(store, turn)) == ["README.md"]
+
+
+# ----------------------------------------------------------------------------- review findings
+
+
+def test_an_interrupted_tool_never_claims_your_later_work(project, agent):
+    from oops_agent import hook
+    agent.prompt("one")
+    hook.handle("PreToolUse", "codex", agent.payload(tool_name="shell", tool_input={}, tool_use_id="t1"))
+    (project / "agentfile.txt").write_text("agent\n")  # then you press Esc: no PostToolUse, no Stop
+    (project / "notes.txt").write_text("mine\n")
+    (project / "README.md").write_text("# demo\nmine too\n")
+    agent.prompt("two")
+    agent.stop()
+    store = Store(project)
+    for t in undo.turns(store):
+        assert "notes.txt" not in undo.changes(store, t)
+        assert "README.md" not in undo.changes(store, t)
+
+
+def test_un_ignoring_never_makes_your_ignored_files_the_agents(project, agent):
+    (project / ".gitignore").write_text("local/\n")
+    (project / "local").mkdir()
+    (project / "local" / "notes.md").write_text("private\n")
+    run(["git", "add", ".gitignore"], project)
+    agent.prompt("clean the gitignore")
+    agent.tool(lambda: (project / ".gitignore").write_text(""))
+    agent.stop()
+    p, r = undo_last(project)
+    assert (project / "local" / "notes.md").read_text() == "private\n"
+    assert "local/notes.md" in p.conflicts
+    assert (project / ".gitignore").read_text() == "local/\n"
+
+
+def test_your_edit_between_two_agent_steps_on_the_same_file_is_kept(project, agent):
+    f = project / "README.md"
+    agent.prompt("edit twice")
+    agent.tool(lambda: f.write_text("agent1\n"))
+    f.write_text("USER WORK\n")
+    agent.tool(lambda: f.write_text("USER WORK\nagent2\n"))
+    agent.stop()
+    p, r = undo_last(project)
+    assert "README.md" in p.conflicts
+    assert f.read_text() == "USER WORK\nagent2\n"
+
+
+def test_parallel_tool_calls_are_not_mistaken_for_your_edits(project, agent):
+    from oops_agent import hook
+    f = project / "src" / "app.py"
+    agent.prompt("parallel")
+    def pre(t):
+        hook.handle("PreToolUse", "codex", agent.payload(tool_name="shell", tool_input={}, tool_use_id=t))
+
+    def post(t):
+        hook.handle("PostToolUse", "codex", agent.payload(tool_name="shell", tool_input={}, tool_use_id=t,
+                                                          tool_response={}))
+    pre("a")
+    pre("b")
+    f.write_text("by a\n")
+    post("a")
+    post("b")
+    agent.stop()
+    p, r = undo_last(project)
+    assert p.conflicts == {} and f.read_text() == "import utils\n"
+
+
+def test_a_file_turned_into_a_folder_comes_back(project, agent):
+    f = project / "README.md"
+    def act():
+        f.unlink()
+        f.mkdir()
+        (f / "inner.md").write_text("x\n")
+    agent.prompt("turn the readme into a folder")
+    agent.tool(act)
+    agent.stop()
+    p, r = undo_last(project)
+    assert f.is_file() and f.read_text() == "# demo\n"
+
+
+def test_a_folder_replaced_by_a_symlink_comes_back(project, agent, tmp_path):
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "u0.py").write_text("not yours\n")
+    utils = project / "src" / "utils"
+    def act():
+        shutil.rmtree(utils)
+        utils.symlink_to(outside, target_is_directory=True)
+    agent.prompt("link it")
+    agent.tool(act)
+    agent.stop()
+    p, r = undo_last(project)
+    assert not utils.is_symlink() and (utils / "u0.py").read_text() == "def f0():\n    return 0\n"
+    assert (outside / "u0.py").read_text() == "not yours\n"
+
+
+def test_undo_of_some_files_leaves_the_rest_for_plain_oops(project, agent):
+    agent.prompt("two folders")
+    agent.tool(lambda: ((project / "src" / "app.py").write_text("x\n"), (project / "README.md").write_text("y\n")))
+    agent.stop()
+    store, turn = last_turn(project)
+    undo.apply(store, undo.plan(store, turn, only=["src"]))
+    assert turn.number not in undo.undone_turns(undo.turns(store))
+    p = undo.plan(store, turn)
+    assert list(p.restore) == ["README.md"] and p.already == ["src/app.py"]
+
+
+def test_maintenance_never_points_an_undo_at_the_wrong_turn(project, agent):
+    for i in range(3):
+        agent.prompt("turn %d" % i)
+        agent.tool(lambda i=i: (project / "README.md").write_text("v%d\n" % i))
+        agent.stop()
+    undo_last(project)
+    store = Store(project)
+    recs = store.records()
+    first = undo.turns(store)[0].full_key
+    for r in recs:
+        if (r.get("agent"), r.get("session"), r.get("turn")) == first:
+            r["ts"] -= 30 * 86400
+    store.log_path.write_text("".join(__import__("json").dumps(r) + "\n" for r in recs))
+    store.maintain(keep_days=7)
+    ts = undo.turns(store)
+    done = undo.undone_turns(ts)
+    assert [t.prompt for t in ts if t.number in done] == ["turn 2"]
+
+
+def test_adding_an_ignore_rule_does_not_block_undoing_new_files(project, agent):
+    agent.prompt("scaffold")
+    agent.tool(lambda: ((project / "src" / "new.py").write_text("x\n"),
+                        (project / ".gitignore").write_text("node_modules/\n*.log\ndist/\n")))
+    agent.stop()
+    p, r = undo_last(project)
+    assert not (project / "src" / "new.py").exists() and p.conflicts == {}
+
+
+def test_turn_numbers_survive_maintenance(project, agent):
+    for i in range(2):
+        agent.prompt("turn %d" % i)
+        agent.tool(lambda i=i: (project / "README.md").write_text("v%d\n" % i))
+        agent.stop()
+    store = Store(project)
+    before = {t.prompt: t.number for t in undo.turns(store)}
+    recs = store.records()
+    first = undo.turns(store)[0].full_key
+    for r in recs:
+        if (r.get("agent"), r.get("session"), r.get("turn")) == first:
+            r["ts"] -= 30 * 86400
+    store.log_path.write_text("".join(__import__("json").dumps(r) + "\n" for r in recs))
+    store.maintain(keep_days=7)
+    after = {t.prompt: t.number for t in undo.turns(store)}
+    assert after == {"turn 1": before["turn 1"]}

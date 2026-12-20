@@ -1,0 +1,288 @@
+"""oops: take back what your AI coding agent just did."""
+import argparse
+import os
+import sys
+import time
+
+from . import __version__, hook, install, undo
+from .store import Store, StoreError, git, project_root
+
+USE_COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+
+
+def c(text, code):
+    return "\033[%sm%s\033[0m" % (code, text) if USE_COLOR else text
+
+
+def ago(ts: float) -> str:
+    s = max(0, time.time() - ts)
+    if s < 60:
+        return "just now"
+    if s < 3600:
+        return "%d min ago" % (s // 60)
+    if s < 86400:
+        return "%d h ago" % (s // 3600)
+    return "%d days ago" % (s // 86400)
+
+
+def store_here() -> Store:
+    root = project_root(os.getcwd())
+    if root is None:
+        sys.exit("oops: run this inside the git project the agent worked on.")
+    store = Store(root)
+    if not store.exists():
+        sys.exit("oops: no snapshots for %s yet. Set it up with `oops setup codex --write` "
+                 "(or `claude`), then let your agent work." % root)
+    return store
+
+
+def project_path(store: Store, given: str) -> str:
+    """--file is a path as you'd type it here; the snapshots name files from the project root."""
+    rel = os.path.relpath(os.path.abspath(given), store.root)
+    if rel == ".." or rel.startswith(".." + os.sep):
+        sys.exit("oops: %s is outside the project." % given)
+    return "" if rel == "." else rel.replace(os.sep, "/")
+
+
+def describe(before, after) -> str:
+    if before == undo.ABSENT:
+        return "created by the agent"
+    if after == undo.ABSENT:
+        return "deleted by the agent"
+    return "changed by the agent"
+
+
+def header(t: undo.Turn) -> str:
+    who = "your undo" if t.agent == undo.OOPS else t.agent
+    prompt = ' · "%s"' % t.prompt if t.prompt else ""
+    return "%s · %s · %s%s" % (c("Turn %d" % t.number, "1"), who, ago(t.started), prompt)
+
+
+def pick_turn(store: Store, number, all_turns: list, redo=False):
+    done = undo.undone_turns(all_turns)
+    if number is not None:
+        for t in all_turns:
+            if t.number == number:
+                return t
+        sys.exit("oops: there is no turn %d (see `oops list`)." % number)
+    records = store.records()
+    for t in reversed(all_turns):
+        if redo:
+            if t.agent == undo.OOPS and t.number not in done:
+                return t
+            continue
+        if t.agent != undo.OOPS and t.number not in done and undo.changes(store, t, records):
+            return t
+    sys.exit("oops: nothing to %s." % ("redo" if redo else "undo: no agent turn changed any file"))
+
+
+def confirm(question: str, yes: bool) -> bool:
+    if yes:
+        return True
+    if not sys.stdin.isatty():
+        print("oops: not a terminal; add -y to confirm.", file=sys.stderr)
+        return False
+    return input("%s [y/N] " % question).strip().lower() in ("y", "yes")
+
+
+def cmd_undo(args, redo=False) -> int:
+    store = store_here()
+    all_turns = undo.turns(store)
+    turn = pick_turn(store, getattr(args, "turn", None), all_turns, redo=redo)
+    p = undo.plan(store, turn, only=[project_path(store, f) for f in getattr(args, "file", None) or []] or None)
+    ch = undo.changes(store, turn)
+    print(header(turn))
+    if p.empty:
+        print("  Nothing to put back%s." % (": it's already undone" if p.already else ""))
+        return 0
+    for path, target in sorted(p.restore.items()):
+        verb = c("remove ", "33") if target == undo.ABSENT else c("restore", "32")
+        print("  %s  %s  %s" % (verb, path, c("(%s)" % describe(*ch[path]), "2")))
+    for path, why in sorted(p.conflicts.items()):
+        tag = c("overwrite", "31") if args.force else c("keep   ", "36")
+        note = "%s%s" % (why, "" if args.force else "; use --force to put it back anyway")
+        print("  %s  %s  %s" % (tag, path, c("(%s)" % note, "2")))
+    count = len(p.restore) + (len(p.conflicts) if args.force else 0)
+    if not count:
+        print("Every file this turn changed was edited again since. Nothing was changed.")
+        return 1
+    if not confirm("%s these %d change%s?" % ("Redo" if redo else "Undo", count, "" if count == 1 else "s"), args.yes):
+        print("Nothing was changed.")
+        return 1
+    r = undo.apply(store, p, force=args.force)
+    print(c("✓", "32"), "Done: %d restored, %d removed. Nothing else was touched." % (len(r["restored"]), len(r["deleted"])))
+    for path, why in r["skipped"].items():
+        print("  skipped %s (%s)" % (path, why))
+    if not redo:
+        print(c("  Changed your mind? oops redo", "2"))
+    return 0 if not r["skipped"] else 1
+
+
+def cmd_list(args) -> int:
+    store = store_here()
+    all_turns = undo.turns(store)
+    done = undo.undone_turns(all_turns)
+    records = store.records()
+    shown = [t for t in all_turns if args.all or t.agent != undo.OOPS][-args.n:]
+    if not shown:
+        print("No turns recorded yet.")
+        return 0
+    print(c("  #  when         agent    files  prompt", "2"))
+    for t in reversed(shown):
+        n = len(undo.changes(store, t, records))
+        agent = "undo" if t.agent == undo.OOPS else t.agent
+        target = next((x.number for x in all_turns if x.full_key == t.undoes), "?")
+        prompt = t.prompt or ("undo of turn %s" % target if t.agent == undo.OOPS else "")
+        tag = c("  (undone)", "33") if t.number in done else ""
+        print("%3d  %-11s  %-7s %5d  %s%s" % (t.number, ago(t.started), agent, n, prompt[:60], tag))
+    return 0
+
+
+def cmd_diff(args) -> int:
+    store = store_here()
+    all_turns = undo.turns(store)
+    turn = pick_turn(store, args.turn, all_turns)
+    ch = undo.changes(store, turn)
+    print(header(turn))
+    if not ch:
+        print("  This turn changed no files.")
+        return 0
+    wins = undo._windows(turn)
+    r = git(["-c", "color.ui=%s" % ("always" if USE_COLOR else "never"), "diff", wins[0][0], wins[-1][1], "--", *ch],
+            env={"GIT_DIR": str(store.gitdir), "GIT_LITERAL_PATHSPECS": "1"})
+    sys.stdout.write(r.stdout.decode(errors="replace"))
+    return 0
+
+
+def cmd_status(args) -> int:
+    hooks = install.installed()
+    for agent in ("codex", "claude"):
+        print("%-7s hooks %s" % (agent, c("installed", "32") if hooks[agent] else c("not installed", "33")))
+    root = project_root(os.getcwd())
+    if root is None:
+        print("(run inside a git project to see its snapshots)")
+        return 0
+    store = Store(root)
+    if not store.exists():
+        print("%s: no snapshots yet" % root)
+        return 0
+    recs = store.records()
+    ms = [r.get("ms", 0) for r in recs[-50:] if r.get("event") in ("pre", "post")]
+    print("project  %s" % root)
+    print("store    %s (%.1f MB)" % (store.dir, store.size_bytes() / 1e6))
+    print("records  %d snapshots, %d turns" % (len(recs), len([t for t in undo.turns(store) if t.agent != undo.OOPS])))
+    if ms:
+        print("speed    %d ms median per tool call" % sorted(ms)[len(ms) // 2])
+    if store.borrowing():
+        print("note     first snapshot still reads from the project's .git (fixed on the next maintenance)")
+    errors = store.dir / "errors.log"
+    if errors.exists():
+        lines = errors.read_text(errors="replace").strip().splitlines()[-3:]
+        if lines:
+            print("recent problems:")
+            for line in lines:
+                print("  " + line)
+    return 0
+
+
+def cmd_setup(args) -> int:
+    if not args.write and not args.remove:
+        print(install.printed(args.agent))
+        print("\n(or run `oops setup %s --write` to add these for you, with a backup)" % args.agent)
+        return 0
+    try:
+        for m in install.setup(args.agent, remove=args.remove):
+            print(m)
+    except install.SetupError as e:
+        print("oops: %s" % e, file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_snapshot(args) -> int:
+    root = project_root(args.cwd or os.getcwd())
+    if root is None:
+        print("oops: not inside a git project.", file=sys.stderr)
+        return 1
+    store = Store(root)
+    try:
+        with store.lock():
+            rec = store.snapshot({"agent": args.agent, "session": "manual", "event": args.event,
+                                  "turn": "manual-%d" % int(time.time())})
+    except StoreError as e:
+        print("oops: %s" % e, file=sys.stderr)
+        return 1
+    if args.cwd is None:
+        print("Snapshot %d taken (%d ms)." % (rec["id"], rec["ms"]))
+    return 0
+
+
+def cmd_maintain(args) -> int:
+    root = project_root(args.cwd or os.getcwd())
+    if root is None:
+        return 1
+    store = Store(root)
+    if not store.exists():
+        return 0
+    try:
+        print(store.maintain(keep_days=args.days))
+    except StoreError as e:
+        print("oops: %s" % e, file=sys.stderr)
+        return 1
+    return 0
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="oops", description="Take back what your AI coding agent just did.")
+    ap.add_argument("--version", action="version", version="oops %s" % __version__)
+    sub = ap.add_subparsers(dest="cmd")
+
+    def undo_flags(p):
+        p.add_argument("-y", "--yes", action="store_true", help="don't ask for confirmation")
+        p.add_argument("--force", action="store_true", help="also put back files edited since the turn")
+
+    p = sub.add_parser("undo", help="undo the last agent turn (or turn N)")
+    p.add_argument("turn", nargs="?", type=int)
+    p.add_argument("--file", action="append", help="only this file or folder (repeatable)")
+    undo_flags(p)
+    p = sub.add_parser("redo", help="take back the last undo")
+    undo_flags(p)
+    p = sub.add_parser("list", help="recent agent turns")
+    p.add_argument("-n", type=int, default=15)
+    p.add_argument("--all", action="store_true", help="include your undos")
+    p = sub.add_parser("diff", help="what a turn changed")
+    p.add_argument("turn", nargs="?", type=int)
+    sub.add_parser("status", help="hooks, snapshot store and speed")
+    p = sub.add_parser("setup", help="connect oops to codex or claude")
+    p.add_argument("agent", choices=["codex", "claude"])
+    p.add_argument("--write", action="store_true", help="edit the agent's config (with a backup)")
+    p.add_argument("--remove", action="store_true", help="take oops's hooks out again")
+    p = sub.add_parser("snapshot", help="take a snapshot now")
+    p.add_argument("--cwd", help=argparse.SUPPRESS)
+    p.add_argument("--event", default="manual", help=argparse.SUPPRESS)
+    p.add_argument("--agent", default="manual", help=argparse.SUPPRESS)
+    p = sub.add_parser("maintain", help="compact the store and drop old snapshots")
+    p.add_argument("--days", type=float, default=7.0)
+    p.add_argument("--cwd", help=argparse.SUPPRESS)
+    p = sub.add_parser("hook", help=argparse.SUPPRESS)
+    p.add_argument("event")
+    p.add_argument("--agent", choices=["codex", "claude"], required=True)
+
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if not argv or (argv[0].startswith("-") and argv[0] not in ("-h", "--help", "--version")) or argv[0].isdigit():
+        argv = ["undo", *argv]  # plain `oops`, `oops -y`, `oops 7` all mean undo
+    args = ap.parse_args(argv)
+    if args.cmd == "hook":
+        return hook.run(args.event, args.agent)
+    try:
+        if args.cmd == "undo":
+            return cmd_undo(args)
+        return dispatch(args)
+    except StoreError as e:
+        print("oops: %s" % e, file=sys.stderr)
+        return 2
+
+
+def dispatch(args) -> int:
+    return {"redo": lambda a: cmd_undo(a, redo=True), "list": cmd_list, "diff": cmd_diff, "status": cmd_status,
+            "setup": cmd_setup, "snapshot": cmd_snapshot, "maintain": cmd_maintain}[args.cmd](args)
