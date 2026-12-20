@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "oops-agent"
-version = "0.1.1"
+version = "0.1.2"
 description = "Undo for AI coding agents: take back one bad Codex or Claude Code turn, even rm -rf, without touching your own work."
 readme = "README.md"
 license = "MIT"

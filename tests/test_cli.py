@@ -221,3 +221,53 @@ def test_status_sees_hooks_that_start_the_installed_script(homes, monkeypatch, s
         assert (codex / "config.toml").read_text().count(install.BLOCK_BEGIN) == 1
     install.setup("claude", remove=True)
     assert not install.installed()["claude"]
+
+
+def test_setup_with_no_agent_connects_every_agent_found(homes, monkeypatch, capsys):
+    from oops_agent.cli import main
+    monkeypatch.setattr(install.shutil, "which", lambda name: None)
+    codex, claude = homes
+    if sys.version_info < (3, 11):
+        codex.rmdir()  # editing config.toml needs tomllib; on 3.10 only Claude is set up here
+    assert main(["setup"]) == 0
+    out = capsys.readouterr().out
+    assert "New Claude Code sessions use it" in out
+    assert install.installed()["claude"]
+    assert install.installed()["codex"] == (sys.version_info >= (3, 11))
+    assert main(["setup", "--remove"]) == 0
+    assert not any(install.installed().values())
+
+
+def test_setup_with_no_agent_and_none_installed_says_so(tmp_path, monkeypatch, capsys):
+    from oops_agent.cli import main
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex"))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "no-claude"))
+    monkeypatch.setattr(install.shutil, "which", lambda name: None)
+    assert main(["setup"]) == 1
+    assert "found neither Codex nor Claude Code" in capsys.readouterr().err
+
+
+def test_nothing_recorded_yet_says_start_a_session_once_hooks_are_in(project, monkeypatch, capsys):
+    from oops_agent.cli import main
+    monkeypatch.chdir(project)
+    monkeypatch.setattr(install, "installed", lambda: {"codex": False, "claude": True})
+    with pytest.raises(SystemExit) as e:
+        main(["list"])
+    assert "Start a new Codex or Claude Code session here" in str(e.value)
+    monkeypatch.setattr(install, "installed", lambda: {"codex": False, "claude": False})
+    with pytest.raises(SystemExit) as e:
+        main(["list"])
+    assert "Run `oops setup` first" in str(e.value)
+
+
+def test_redo_says_your_undo_made_the_change(project, agent, monkeypatch, capsys):
+    from oops_agent.cli import main
+    monkeypatch.chdir(project)
+    agent.prompt("add a file")
+    agent.tool(lambda: (project / "new.txt").write_text("x\n"))
+    agent.stop()
+    assert main(["undo", "-y"]) == 0
+    assert "(created by the agent)" in capsys.readouterr().out
+    assert main(["redo", "-y"]) == 0
+    assert "(deleted by your undo)" in capsys.readouterr().out
+    assert (project / "new.txt").exists()

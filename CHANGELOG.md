@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2
+
+- `oops setup` on its own finds Codex and Claude Code and connects both (`oops setup --remove` takes oops out of both).
+- Clearer messages: Claude setup says to start a new session; "nothing recorded yet" says to start an agent session once the hooks are in; redo says "deleted by your undo", not "by the agent".
+
 ## 0.1.1
 
 - `oops status` now sees hooks installed with pipx or uv (it read the config's escaped quotes as a different command), and so does setup's check for hooks added by hand.

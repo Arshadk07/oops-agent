@@ -317,6 +317,17 @@ def install_claude(messages: list) -> None:
     new = _dump_like(old, data)
     if _write(path, old, new, messages):
         _remember(path, old if existed else None, new)
+        messages.append("New Claude Code sessions use it; restart any that are open.")
+
+
+def detect() -> list:
+    """The agents this machine has: a config folder or the command on PATH."""
+    found = []
+    if codex_home().exists() or shutil.which("codex"):
+        found.append("codex")
+    if claude_dir().exists() or shutil.which("claude"):
+        found.append("claude")
+    return found
 
 
 def _original_hook_keys(path: Path) -> set:

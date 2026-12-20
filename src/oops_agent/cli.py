@@ -31,8 +31,10 @@ def store_here() -> Store:
         sys.exit("oops: run this inside the git project the agent worked on.")
     store = Store(root)
     if not store.exists():
-        sys.exit("oops: no snapshots for %s yet. Set it up with `oops setup codex --write` "
-                 "(or `claude`), then let your agent work." % root)
+        if any(install.installed().values()):
+            sys.exit("oops: nothing recorded in %s yet. Start a new Codex or Claude Code session here; "
+                     "oops records each turn the agent makes." % root)
+        sys.exit("oops: no snapshots for %s yet. Run `oops setup` first, then let your agent work." % root)
     return store
 
 
@@ -44,12 +46,12 @@ def project_path(store: Store, given: str) -> str:
     return "" if rel == "." else rel.replace(os.sep, "/")
 
 
-def describe(before, after) -> str:
+def describe(before, after, by: str = "the agent") -> str:
     if before == undo.ABSENT:
-        return "created by the agent"
+        return "created by %s" % by
     if after == undo.ABSENT:
-        return "deleted by the agent"
-    return "changed by the agent"
+        return "deleted by %s" % by
+    return "changed by %s" % by
 
 
 def header(t: undo.Turn) -> str:
@@ -97,7 +99,8 @@ def cmd_undo(args, redo=False) -> int:
         return 0
     for path, target in sorted(p.restore.items()):
         verb = c("remove ", "33") if target == undo.ABSENT else c("restore", "32")
-        print("  %s  %s  %s" % (verb, path, c("(%s)" % describe(*ch[path]), "2")))
+        by = "your undo" if turn.agent == undo.OOPS else "the agent"
+        print("  %s  %s  %s" % (verb, path, c("(%s)" % describe(*ch[path], by=by), "2")))
     for path, why in sorted(p.conflicts.items()):
         tag = c("overwrite", "31") if args.force else c("keep   ", "36")
         note = "%s%s" % (why, "" if args.force else "; use --force to put it back anyway")
@@ -187,6 +190,22 @@ def cmd_status(args) -> int:
 
 
 def cmd_setup(args) -> int:
+    if args.agent is None:  # `oops setup`: every agent found on this machine, written with a backup
+        agents = install.detect()
+        if not agents:
+            print("oops: found neither Codex nor Claude Code. Install one, or name it: "
+                  "`oops setup codex --write`.", file=sys.stderr)
+            return 1
+        code = 0
+        for agent in agents:
+            print(c(agent, "1"))
+            try:
+                for m in install.setup(agent, remove=args.remove):
+                    print("  " + m)
+            except install.SetupError as e:
+                print("  oops: %s" % e, file=sys.stderr)
+                code = 1
+        return code
     if not args.write and not args.remove:
         print(install.printed(args.agent))
         print("\n(or run `oops setup %s --write` to add these for you, with a backup)" % args.agent)
@@ -254,8 +273,9 @@ def main(argv=None) -> int:
     p = sub.add_parser("diff", help="what a turn changed")
     p.add_argument("turn", nargs="?", type=int)
     sub.add_parser("status", help="hooks, snapshot store and speed")
-    p = sub.add_parser("setup", help="connect oops to codex or claude")
-    p.add_argument("agent", choices=["codex", "claude"])
+    p = sub.add_parser("setup", help="connect oops to your agents (all it finds, or the one named)")
+    p.add_argument("agent", nargs="?", choices=["codex", "claude"],
+                   help="only this agent; without --write, print its hooks to add by hand")
     p.add_argument("--write", action="store_true", help="edit the agent's config (with a backup)")
     p.add_argument("--remove", action="store_true", help="take oops's hooks out again")
     p = sub.add_parser("snapshot", help="take a snapshot now")

@@ -28,11 +28,10 @@ Undo these 3 changes? [y/N] y
 pipx install oops-agent        # or: uv tool install oops-agent
 ```
 
-**2. Connect it to your agent** (one or both; your config is backed up first):
+**2. Connect it to your agents:**
 
 ```sh
-oops setup codex --write
-oops setup claude --write
+oops setup         # finds Codex and Claude Code and adds the hooks (your config is backed up first)
 ```
 
 **3. Start a new agent session** in a git project. Codex asks you once to approve the new hooks: approve the oops ones. Claude Code needs no approval.
@@ -136,7 +135,7 @@ Be clear about this before you rely on it:
 ## Uninstall
 
 ```sh
-oops setup codex --remove      # and/or claude
+oops setup --remove            # from every agent (or: oops setup claude --remove)
 pipx uninstall oops-agent       # or: uv tool uninstall oops-agent
 rm -rf ~/.local/state/oops-agent
 ```
