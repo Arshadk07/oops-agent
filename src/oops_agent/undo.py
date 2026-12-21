@@ -204,6 +204,7 @@ class Plan:
     already: list = field(default_factory=list)
     partial: bool = False  # only some files were asked for (--file)
     force_targets: dict = field(default_factory=dict)  # conflicts and merges -> what --force puts back
+    expected: dict = field(default_factory=dict)  # path -> (mode, sha) it had when the plan was made
 
     @property
     def empty(self) -> bool:
@@ -232,6 +233,7 @@ def _plan(store: Store, turn: Turn, only: list | None = None) -> Plan:
             continue  # submodules are not ours to change
         p.force_targets[path] = ch.before
         now = current(store.root, path)
+        p.expected[path] = now
         if ch.interleaved:
             p.conflicts[path] = "also edited between the agent's steps; putting it back would lose that edit"
         elif now == ch.before:
@@ -377,7 +379,8 @@ def _blobs(store: Store, shas: list) -> dict:
 
 def apply(store: Store, p: Plan, force: bool = False) -> dict:
     """Put the files back. Takes a snapshot before and after, so this undo can itself be undone
-    (`oops redo`). Returns {"restored": [...], "merged": [...], "deleted": [...], "skipped": {...}}."""
+    (`oops redo`). Returns {"restored": [...], "merged": [...], "deleted": [...], "skipped": {...},
+    "kept": {...}}: kept files changed after the plan was made, so they were left alone."""
     targets, merges = dict(p.restore), dict(p.merges)
     if force:  # whole files back, whatever is there now
         for path in [*p.conflicts, *p.merges]:
@@ -387,12 +390,18 @@ def apply(store: Store, p: Plan, force: bool = False) -> dict:
     key = "undo-%d-%d" % (p.turn.number, int(time.time() * 1000))
     base = {"agent": OOPS, "session": OOPS, "turn": key, "undoes_key": list(p.turn.full_key),
             "partial": p.partial, "tool": "undo", "tool_use_id": key}
-    result = {"restored": [], "merged": [], "deleted": [], "skipped": {}}
+    result = {"restored": [], "merged": [], "deleted": [], "skipped": {}, "kept": {}}
     with store.lock():
         # read the old contents under the lock: maintain() briefly stops borrowing the project's
         # objects while it checks the store is self-contained, and does that under this lock
         blobs = _blobs(store, [sha for path, (mode, sha) in targets.items() if mode])
         store.snapshot(dict(base, event="pre"))
+        if not force:  # edited while you read the plan: what it showed for that file no longer holds
+            for path in sorted({*targets, *merges}):
+                if path in p.expected and current(root, path) != p.expected[path]:
+                    result["kept"][path] = "changed after the plan was shown"
+                    targets.pop(path, None)
+                    merges.pop(path, None)
         # deletions first: a file may sit where a folder has to come back
         for path in sorted((x for x, v in targets.items() if v == ABSENT), key=lambda x: -x.count("/")):
             full = root / path

@@ -271,3 +271,18 @@ def test_redo_says_your_undo_made_the_change(project, agent, monkeypatch, capsys
     assert main(["redo", "-y"]) == 0
     assert "(deleted by your undo)" in capsys.readouterr().out
     assert (project / "new.txt").exists()
+
+
+def test_a_file_edited_while_you_confirm_is_kept_and_reported(project, agent, monkeypatch, capsys):
+    agent.prompt("x")
+    agent.tool(lambda: (project / "README.md").write_text("agent\n"))
+    agent.stop()
+    monkeypatch.chdir(project)
+
+    def you_type_then_confirm(question, yes):
+        (project / "README.md").write_text("typed meanwhile\n")
+        return True
+    monkeypatch.setattr(cli, "confirm", you_type_then_confirm)
+    assert cli.main([]) == 1
+    assert "kept README.md (changed after the plan was shown; left as it is)" in capsys.readouterr().out
+    assert (project / "README.md").read_text() == "typed meanwhile\n"

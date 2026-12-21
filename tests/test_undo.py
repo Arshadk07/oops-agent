@@ -444,3 +444,41 @@ def test_a_file_the_agent_created_and_you_edited_is_kept_whole(project, agent):
     f.write_text(text((5, "mine\n")))
     p, r = undo_last(project)
     assert p.merges == {} and "new.txt" in p.conflicts and f.exists()
+
+
+# ----------------------------------------------------------------------------- re-check before writing
+
+
+def test_a_file_changed_between_the_plan_and_the_undo_is_kept(project, agent):
+    restored, merged = project / "README.md", project / "notes.txt"
+    agent_edits_then_you_edit(project, agent, text((2, "agent 2\n"), (5, "mine 5\n"), (9, "agent 9\n")))
+    agent.prompt("one more")
+    agent.tool(lambda: restored.write_text("agent readme\n"))
+    agent.stop()
+    store, turn = last_turn(project)
+    p = undo.plan(store, turn)
+    assert list(p.restore) == ["README.md"]
+    restored.write_text("typed while the plan was on screen\n")
+    r = undo.apply(store, p)
+    assert r["kept"] == {"README.md": "changed after the plan was shown"} and r["restored"] == []
+    assert restored.read_text() == "typed while the plan was on screen\n"
+
+    first = [t for t in undo.turns(store) if t.agent != undo.OOPS][0]
+    p = undo.plan(store, first)
+    assert list(p.merges) == ["notes.txt"]
+    merged.write_text(merged.read_text() + "late line\n")
+    r = undo.apply(store, p)
+    assert list(r["kept"]) == ["notes.txt"] and r["merged"] == []
+    assert merged.read_text().endswith("late line\n")
+
+
+def test_force_still_overwrites_a_file_changed_after_the_plan(project, agent):
+    f = project / "README.md"
+    agent.prompt("x")
+    agent.tool(lambda: f.write_text("agent\n"))
+    agent.stop()
+    store, turn = last_turn(project)
+    p = undo.plan(store, turn)
+    f.write_text("late\n")
+    r = undo.apply(store, p, force=True)
+    assert r["kept"] == {} and f.read_text() == "# demo\n"

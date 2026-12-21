@@ -129,11 +129,13 @@ def cmd_undo(args, redo=False) -> int:
     merged = ", %d merged" % len(r["merged"]) if r["merged"] else ""
     print(c("✓", "32"), "Done: %d restored%s, %d removed. Nothing else was touched."
           % (len(r["restored"]), merged, len(r["deleted"])))
+    for path, why in r["kept"].items():
+        print("  kept %s (%s; left as it is)" % (path, why))
     for path, why in r["skipped"].items():
         print("  skipped %s (%s)" % (path, why))
     if not redo:
         print(c("  Changed your mind? oops redo", "2"))
-    return 0 if not r["skipped"] else 1
+    return 0 if not r["skipped"] and not r["kept"] else 1
 
 
 def cmd_list(args) -> int:
