@@ -80,15 +80,24 @@ def _windows(all_turns: list) -> list:
     """(pre_id, end_id, origin) for every tool call of every turn."""
     out = []
     for t in all_turns:
-        for k, (_a, _b, ts, pre, end) in enumerate(undo._windows(t), 1):
-            out.append((pre, end, Origin(AGENT, ts, t.number, k, t.agent, t.prompt), undo.window_paths(t, pre)))
+        for k, (a, b, ts, pre, end) in enumerate(undo._windows(t), 1):
+            out.append((pre, end, Origin(AGENT, ts, t.number, k, t.agent, t.prompt), undo.window_paths(t, pre), a, b))
     return out
 
 
-def _origin(windows: list, a: dict, b: dict, path: str = "") -> Origin:
+def _counts(store: Store, w: tuple, path: str) -> bool:
+    """Does this tool call count for path? Edit tools count only the file they name, unless that file
+    didn't change in the call (a symlink, another spelling): then every change counts, as in undo."""
+    named = w[3]
+    if named is None or undo._same_path(path, named):
+        return True
+    return not any(undo._same_path(d[0], named) for d in undo._raw_diff(store, w[4], w[5]))
+
+
+def _origin(windows: list, a: dict, b: dict, path: str = "", store: Store | None = None) -> Origin:
     """Who changed the file between snapshots a and b (consecutive in the log)? The agent if a tool
     call was running across that whole gap (the innermost one, when calls ran in parallel)."""
-    inside = [w for w in windows if w[0] <= a["id"] and b["id"] <= w[1] and (w[3] is None or path in w[3])]
+    inside = [w for w in windows if w[0] <= a["id"] and b["id"] <= w[1] and (store is None or _counts(store, w, path))]
     if inside:
         return max(inside, key=lambda w: w[0])[2]
     return Origin(YOU, b.get("ts", 0.0))
@@ -120,7 +129,7 @@ def blame(store: Store, path: str, working: bytes | None) -> list:
         if i and sha == prev_sha:
             continue
         new = blobs[sha].splitlines(keepends=True) if sha else []
-        origin = Origin(BEFORE) if i == 0 else _origin(windows, recs[i - 1], recs[i], path)
+        origin = Origin(BEFORE) if i == 0 else _origin(windows, recs[i - 1], recs[i], path, store)
         origins = _carry(lines, origins, new, origin)
         lines, prev_sha = new, sha
     if working is not None:

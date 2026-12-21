@@ -128,6 +128,12 @@ def window_paths(turn: Turn, start_id: int):
     return None
 
 
+def _same_path(path: str, named: set) -> bool:
+    if sys.platform in ("darwin", "win32"):  # case-insensitive by default there
+        return path.casefold() in {n.casefold() for n in named}
+    return path in named
+
+
 def steps(turn: Turn) -> list:
     """Each tool call of the turn as a turn of its own, numbered from 1 in the order the calls
     started (the order `oops diff` lists them). The planner and `apply` work on it unchanged, so
@@ -179,10 +185,14 @@ def details(store: Store, turn: Turn, all_records: list | None = None) -> dict:
         all_records = store.records()
     result, ended = {}, {}
     for a, b, ts, start_id, end_id in _windows(turn, all_records):
+        diffs = _raw_diff(store, a, b)
         named = window_paths(turn, start_id)
-        for path, old, new in _raw_diff(store, a, b):
-            if named is not None and path not in named:
-                continue  # an edit tool changes only the file it names; this change was someone else's
+        if named is not None:
+            # an edit tool changes only the file it names; other changes then were someone else's. If no
+            # change matches the name (a symlink, another spelling), trust the snapshots: count them all.
+            hits = [d for d in diffs if _same_path(d[0], named)]
+            diffs = hits or diffs
+        for path, old, new in diffs:
             ch = result.get(path)
             if ch is None:
                 result[path] = Change(old, new, ts)

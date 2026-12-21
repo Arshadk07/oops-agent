@@ -78,6 +78,21 @@ def test_a_file_you_save_during_an_edit_tool_call_is_not_the_agents(project, age
     assert (project / "notes.txt").read_text() == "a file I created meanwhile\n"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_an_edit_tool_writing_through_a_symlink_is_still_undone(project, agent):
+    real = project / "src" / "app.py"
+    link = project / "app_link.py"
+    link.symlink_to(real)
+    agent.prompt("edit through the link")
+    agent.tool(lambda: real.write_text("agent version\n"), name="Write", tool_input={"file_path": str(link)})
+    agent.stop()
+
+    store, turn = last_turn(project)
+    assert "src/app.py" in undo.changes(store, turn)  # the named path didn't change: count what did
+    undo.apply(store, undo.plan(store, turn))
+    assert real.read_text() == "import utils\n"
+
+
 def test_force_never_removes_what_its_own_snapshot_could_not_save(project, agent, monkeypatch):
     monkeypatch.setenv("OOPS_MAX_FILE_MB", "1")
     from oops_agent import store as store_mod
