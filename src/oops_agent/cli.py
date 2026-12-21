@@ -1,11 +1,12 @@
 """oops: take back what your AI coding agent just did."""
 import argparse
+import json
 import os
 import sys
 import time
 
-from . import __version__, hook, install, undo
-from .store import Store, StoreError, git, project_root
+from . import __version__, blame, hook, install, undo
+from .store import Store, StoreError, git, is_secret, project_root
 
 USE_COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
 
@@ -190,6 +191,46 @@ def print_steps(store: Store, turn: undo.Turn) -> None:
     print(c("  undo one step: oops undo %d --step K" % turn.number, "2"))
 
 
+def cmd_blame(args) -> int:
+    store = store_here()
+    path = project_path(store, args.path)
+    full = store.root / path
+    if not path or full.is_dir():
+        sys.exit("oops: blame works on a file, not a folder.")
+    if is_secret(path):
+        sys.exit("oops: %s looks like a secret, so it is never snapshotted." % path)
+    try:
+        data = full.read_bytes()
+    except FileNotFoundError:
+        sys.exit("oops: %s does not exist now (`oops list` and `oops diff N` show what deleted it)." % path)
+    if b"\0" in data[:8192]:
+        sys.exit("oops: %s is a binary file." % path)
+    try:
+        rows = blame.blame(store, path, data)
+    except blame.NotRecorded:
+        sys.exit("oops: no snapshot has %s (new since the last one, ignored, or too big)." % path)
+    if args.json:
+        lines = [{"line": n, "text": line.decode("utf-8", "replace").rstrip("\r\n"), **o.as_dict()}
+                 for n, (line, o) in enumerate(rows, 1)]
+        print(json.dumps({"path": path, "lines": lines}, ensure_ascii=False, indent=1))
+        return 0
+    for n, (line, o) in enumerate(rows, 1):
+        print("%s %4d) %s" % (blame_tag(o), n, line.decode("utf-8", "replace").rstrip("\r\n")))
+    return 0
+
+
+def blame_tag(o: blame.Origin) -> str:
+    """Fixed-width columns, like git blame: who, when, which prompt."""
+    when = time.strftime("%Y-%m-%d %H:%M", time.localtime(o.ts)) if o.ts else ""
+    if o.kind == blame.AGENT:
+        who = "#%d s%d" % (o.turn, o.step)
+        agent = "undo" if o.agent == undo.OOPS else o.agent
+        prompt = '"%s"' % (o.prompt[:20] + "…" if len(o.prompt) > 21 else o.prompt) if o.prompt else ""
+        return "%-9s %-7s %-16s %-24s" % (who, agent, when, prompt)
+    label = {blame.BEFORE: "(before oops)", blame.YOU: "(you)", blame.UNSAVED: "(not snapshotted yet)"}[o.kind]
+    return c("%-9s %-7s %-16s %-24s" % ("", "", when if o.kind == blame.YOU else "", label), "2")
+
+
 def cmd_status(args) -> int:
     hooks = install.installed()
     for agent in ("codex", "claude"):
@@ -306,6 +347,9 @@ def main(argv=None) -> int:
     p = sub.add_parser("diff", help="what a turn changed, step by step")
     p.add_argument("turn", nargs="?", type=int)
     p.add_argument("--step", type=int, metavar="K", help="only tool call K")
+    p = sub.add_parser("blame", help="which agent turn last wrote each line of a file")
+    p.add_argument("path")
+    p.add_argument("--json", action="store_true", help="machine-readable output")
     sub.add_parser("status", help="hooks, snapshot store and speed")
     p = sub.add_parser("setup", help="connect oops to your agents (all it finds, or the one named)")
     p.add_argument("agent", nargs="?", choices=["codex", "claude"],
@@ -340,4 +384,4 @@ def main(argv=None) -> int:
 
 def dispatch(args) -> int:
     return {"redo": lambda a: cmd_undo(a, redo=True), "list": cmd_list, "diff": cmd_diff, "status": cmd_status,
-            "setup": cmd_setup, "snapshot": cmd_snapshot, "maintain": cmd_maintain}[args.cmd](args)
+            "setup": cmd_setup, "snapshot": cmd_snapshot, "maintain": cmd_maintain, "blame": cmd_blame}[args.cmd](args)
