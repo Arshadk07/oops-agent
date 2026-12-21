@@ -2,7 +2,7 @@
 
 Payload samples follow the documented examples (field names verbatim), with the paths pointed at
 the test project:
-  Cursor:  https://docs.grok.com/build/agents-window/hooks (was cursor.com/docs/agent/hooks)
+  Cursor:  https://cursor.com/docs/agent/hooks
   Gemini:  https://github.com/google-gemini/gemini-cli/blob/main/docs/hooks/reference.md
   Copilot: https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-hooks-reference
 """

@@ -22,7 +22,7 @@ CURSOR, GEMINI, COPILOT = "cursor", "gemini", "copilot"
 AGENTS = (CODEX, CLAUDE, CURSOR, GEMINI, COPILOT)
 EVENTS = {"SessionStart": "start", "UserPromptSubmit": "prompt", "PreToolUse": "pre",
           "PostToolUse": "post", "Stop": "stop"}
-# Each agent's own event names (https://docs.grok.com/build/agents-window/hooks, formerly
+# Each agent's own event names (https://cursor.com/docs/agent/hooks, formerly
 # cursor.com/docs/agent/hooks; geminicli docs/hooks/reference.md; docs.github.com Copilot CLI hooks reference).
 NATIVE_EVENTS = {
     CURSOR: {"sessionStart": "start", "beforeSubmitPrompt": "prompt", "preToolUse": "pre",

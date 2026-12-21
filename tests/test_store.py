@@ -50,11 +50,18 @@ def test_secrets_ignored_and_big_files_are_not_copied(project, agent, monkeypatc
     (project / "node_modules" / "x.js").write_text("x\n")
     (project / "debug.log").write_text("log\n")
     (project / "huge.bin").write_bytes(b"0" * (6 * 1024 * 1024))
+    (project / ".envrc").write_text("export TOKEN=x\n")
+    (project / "credentials.json").write_text("{}\n")
+    (project / "gcp-service-account.json").write_text("{}\n")
+    (project / "infra").mkdir()
+    (project / "infra" / "terraform.tfstate").write_text("{}\n")
+    (project / "infra" / "prod.tfvars").write_text("x=1\n")
     agent.prompt("x")
     agent.tool(lambda: None)
     store = Store(project)
     files = tree_files(store, store.last()["commit"])
-    for secret in (".env", "id_ed25519", "server.pem", "node_modules/x.js", "debug.log", "huge.bin"):
+    for secret in (".env", "id_ed25519", "server.pem", "node_modules/x.js", "debug.log", "huge.bin", ".envrc",
+                   "credentials.json", "gcp-service-account.json", "infra/terraform.tfstate", "infra/prod.tfvars"):
         assert secret not in files
     assert ".env.example" in files and "README.md" in files
 

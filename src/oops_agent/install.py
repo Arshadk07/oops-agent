@@ -19,7 +19,7 @@ TOOL_EVENTS = ("PreToolUse", "PostToolUse")
 # Claude Code tools that can change files. Read-only tools (Read, Grep, Glob, WebFetch...) skip the snapshot.
 CLAUDE_MATCHER = "Edit|Write|MultiEdit|NotebookEdit|Bash|mcp__.*"
 TIMEOUTS = {"SessionStart": 30, "UserPromptSubmit": 15, "PreToolUse": 15, "PostToolUse": 15, "Stop": 15}
-# Cursor (~/.cursor/hooks.json): https://docs.grok.com/build/agents-window/hooks (was cursor.com/docs/agent/hooks).
+# Cursor (~/.cursor/hooks.json): https://cursor.com/docs/agent/hooks.
 # Its tool types include Shell, Read, Write, Grep, Delete, Task and MCP:<tool>; only some change files.
 CURSOR_EVENTS = {"sessionStart": "SessionStart", "beforeSubmitPrompt": "UserPromptSubmit", "preToolUse": "PreToolUse",
                  "postToolUse": "PostToolUse", "postToolUseFailure": "PostToolUse", "stop": "Stop"}

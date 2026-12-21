@@ -22,7 +22,8 @@ SECRET_PATTERNS = (
     "*.pem", "*.key", "*.p12", "*.pfx", "*.keystore", "*.jks",
     "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*",
     ".env", ".env.*", "!.env.example", "!.env.sample", "!.env.template",
-    ".aws/", ".ssh/", ".gnupg/", ".netrc", ".npmrc", ".pypirc",
+    ".aws/", ".ssh/", ".gnupg/", ".kube/", ".netrc", ".npmrc", ".pypirc", ".envrc",
+    "credentials*.json", "*service-account*.json", "kubeconfig", "*.tfstate", "*.tfstate.*", "*.tfvars",
     "*.sqlite-wal", "*.sqlite-shm",
 )
 # Store bytes exactly as they are on disk: no LFS or other clean filters, no line-ending changes.

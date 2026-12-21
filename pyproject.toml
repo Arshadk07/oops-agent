@@ -1,30 +1,39 @@
 [build-system]
-requires = ["setuptools>=69"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "oops-agent"
 version = "0.2.0"
-description = "Undo for AI coding agents: take back one bad Codex or Claude Code turn, even rm -rf, without touching your own work."
+description = "Undo for AI coding agents (Claude Code, Codex, Cursor, Gemini CLI, Copilot CLI): take back one bad turn, even rm -rf, and keep your own edits."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
 authors = [{ name = "Arshad Mohammad" }]
-keywords = ["codex", "claude-code", "ai-agents", "undo", "checkpoint", "rewind", "git", "developer-tools"]
+keywords = ["codex", "claude-code", "cursor", "gemini-cli", "copilot-cli", "ai-agents", "undo", "checkpoint", "rewind", "git", "developer-tools"]
 classifiers = [
+  "Development Status :: 4 - Beta",
   "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
   "Environment :: Console",
   "Intended Audience :: Developers",
   "Topic :: Software Development :: Version Control :: Git",
   "Operating System :: MacOS",
   "Operating System :: POSIX :: Linux",
+  "Operating System :: Microsoft :: Windows",
 ]
 dependencies = []
 
 [project.urls]
 Homepage = "https://github.com/Arshadk07/oops-agent"
 Issues = "https://github.com/Arshadk07/oops-agent/issues"
+Source = "https://github.com/Arshadk07/oops-agent"
+Changelog = "https://github.com/Arshadk07/oops-agent/blob/main/CHANGELOG.md"
+Paper = "https://github.com/Arshadk07/oops-agent/blob/main/docs/oops-paper.pdf"
 
 [project.scripts]
 oops = "oops_agent.cli:main"

@@ -1,6 +1,6 @@
 # oops
 
-**Ctrl+Z for AI coding agents.** Your agent deleted a folder or rewrote the wrong files? Type `oops` and that turn is taken back, including what shell commands like `rm -rf` did. Your own uncommitted work is never touched.
+**Ctrl+Z for AI coding agents.** Your agent deleted a folder or rewrote the wrong files? Type `oops` and that turn is taken back, including what shell commands like `rm -rf` did. Your own uncommitted edits are kept or merged, never silently overwritten.
 
 Works with **Codex CLI** and **Claude Code**, and through their documented hooks with **Cursor**, **Gemini CLI** and **GitHub Copilot CLI** ([agents](#agents)). Local, free, no API key, no service to run.
 
@@ -104,14 +104,14 @@ $ oops blame src/app.py
 
 - **Asking the agent to undo is another turn.** It rewrites the files again from memory, often misses what its shell commands changed, and spends tokens doing it. `oops` puts back the exact bytes, instantly, with no model involved.
 - **Git only knows what you committed.** Agents change files between your commits, many times per prompt. A `git checkout` throws away your own uncommitted edits along with the agent's.
-- **Native undo is partial.** Codex removed `/undo` ([#9203](https://github.com/openai/codex/issues/9203), 500+ 👍). Claude Code's `/rewind` only tracks its own edit tools, not files changed through shell commands ([#87575](https://github.com/anthropics/claude-code/issues/87575)).
-- **`oops` counts only what the agent did.** It compares the project just before and just after each of the agent's tool calls, so edits you make in your editor meanwhile are never treated as the agent's.
+- **Native undo is partial.** Codex removed `/undo` ([#9203](https://github.com/openai/codex/issues/9203), 500+ 👍). Claude Code's `/rewind` doesn't track files changed by shell commands; its own docs list "Bash command changes not tracked" as a limitation ([checkpointing docs](https://code.claude.com/docs/en/checkpointing)).
+- **`oops` counts only what the agent did.** It compares the project just before and just after each of the agent's tool calls, so edits you make between the agent's tool calls are never counted as the agent's. An edit you make *while* a tool call is running (say, during a long test run) can't be told apart from the agent's; the plan shows it before anything is written, and `oops redo` brings it back.
 
 Already use [jj](https://github.com/jj-vcs/jj)? It snapshots your working copy too. `oops` is for plain git repos: no workflow change, and it undoes by agent turn.
 
 ## How it works
 
-Full design, with the formal model, proofs and benchmarks up to 100,000 files: **[the oops paper (PDF, 4 pages)](docs/oops-paper.pdf)**.
+Full design, with the formal model, the properties the tests check, and benchmarks up to 100,000 files: **[the oops paper (PDF, 4 pages)](docs/oops-paper.pdf)**.
 
 ```
 your prompt ─▶ snapshot ─▶ agent tool call ─▶ snapshot ─▶ ... ─▶ turn ends
@@ -119,7 +119,7 @@ your prompt ─▶ snapshot ─▶ agent tool call ─▶ snapshot ─▶ ... �
                   └──── private git store (outside your project) ────┘
 ```
 
-- Each hook runs `git add -A` and `git write-tree` into a **separate git database** under `~/.local/state/oops-agent/` (folder permissions 0700). Your project's `.git`, index, branches and stash are never written.
+- Each hook runs `git add -A` and `git write-tree` into a **separate git database** under `~/.local/state/oops-agent/` (folder permissions 0700). Your project's `.git`, index, branches and stash are never written. Alongside the snapshots it keeps a small log with the first 100 characters of each prompt (for `oops list`); nothing leaves your machine. Hooks call the installed `oops` by its absolute path.
 - Unchanged files are not re-read (git's stat cache), so a snapshot costs about the same as `git status`.
 - The first snapshot borrows your project's own index and objects, then copies what it needs in the background, so later `git gc` in your repo can't break an undo.
 - **Undo is surgical.** For each file the turn changed: if it still looks exactly as the agent left it, it is put back. If you or a later turn edited a text file since, it is merged line by line (`git merge-file`): hunks only the agent touched are taken back, and where your edits overlap or touch the agent's, your version stays. The plan lists these as `merge`. A file where every agent hunk is one you also edited, a binary file, or anything that can't be merged cleanly is kept whole and listed. `--force` puts whole files back instead; `oops redo` brings your version back, because every undo is snapshotted too.
@@ -186,7 +186,7 @@ Be clear about this before you rely on it:
 ```sh
 oops setup --remove            # hooks and /oops, from every agent (or: oops setup claude --remove)
 pipx uninstall oops-agent       # or: uv tool uninstall oops-agent
-rm -rf ~/.local/state/oops-agent
+rm -rf ~/.local/state/oops-agent   # Windows: %LOCALAPPDATA%\oops-agent
 ```
 
 ## License
