@@ -32,6 +32,7 @@ class Turn:
     session: str
     key: str
     records: list = field(default_factory=list)
+    step: int = 0  # set on the one-tool-call turns steps() returns
 
     @property
     def prompt(self) -> str:
@@ -117,6 +118,20 @@ def _windows(turn: Turn, all_records: list | None = None) -> list:
                 start = post
         out.append((start["commit"], end["commit"], r.get("ts", 0), start["id"], end["id"]))
     return out
+
+
+def steps(turn: Turn) -> list:
+    """Each tool call of the turn as a turn of its own, numbered from 1 in the order the calls
+    started (the order `oops diff` lists them). The planner and `apply` work on it unchanged, so
+    undoing one step gets the same safety checks as undoing a whole turn."""
+    by_id = {r["id"]: r for r in turn.records}
+    head = [r for r in turn.records if r.get("event") == "prompt"][:1]  # keeps the prompt and start time
+    return [Turn(turn.number, turn.agent, turn.session, turn.key, head + [by_id[pre], by_id[end]], step=k)
+            for k, (_a, _b, _ts, pre, end) in enumerate(_windows(turn), 1)]
+
+
+def step_tool(step: Turn) -> str:
+    return next((r.get("tool") or "?" for r in step.records if r.get("event") == "pre"), "?")
 
 
 def _raw_diff(store: Store, a: str, b: str) -> list:
@@ -411,7 +426,9 @@ def apply(store: Store, p: Plan, force: bool = False) -> dict:
     root = store.root
     key = "undo-%d-%d" % (p.turn.number, int(time.time() * 1000))
     base = {"agent": OOPS, "session": OOPS, "turn": key, "undoes_key": list(p.turn.full_key),
-            "partial": p.partial, "tool": "undo", "tool_use_id": key}
+            "partial": p.partial or bool(p.turn.step), "tool": "undo", "tool_use_id": key}
+    if p.turn.step:
+        base["undoes_step"] = p.turn.step
     result = {"restored": [], "merged": [], "deleted": [], "skipped": {}, "kept": {}}
     with store.lock():
         # read the old contents under the lock: maintain() briefly stops borrowing the project's

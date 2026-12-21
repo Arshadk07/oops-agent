@@ -1,4 +1,4 @@
-"""Add or remove oops's hooks in Codex or Claude Code, safely.
+"""Add or remove oops's hooks in Codex, Claude Code, Cursor, Gemini CLI or Copilot CLI, safely.
 
 Every write: back up the file first, check the result parses (TOML or JSON) and has exactly our
 hooks, write atomically, and only ever touch what oops added, so `--remove` restores the file.
@@ -19,8 +19,23 @@ TOOL_EVENTS = ("PreToolUse", "PostToolUse")
 # Claude Code tools that can change files. Read-only tools (Read, Grep, Glob, WebFetch...) skip the snapshot.
 CLAUDE_MATCHER = "Edit|Write|MultiEdit|NotebookEdit|Bash|mcp__.*"
 TIMEOUTS = {"SessionStart": 30, "UserPromptSubmit": 15, "PreToolUse": 15, "PostToolUse": 15, "Stop": 15}
+# Cursor (~/.cursor/hooks.json): https://docs.grok.com/build/agents-window/hooks (was cursor.com/docs/agent/hooks).
+# Its tool types include Shell, Read, Write, Grep, Delete, Task and MCP:<tool>; only some change files.
+CURSOR_EVENTS = {"sessionStart": "SessionStart", "beforeSubmitPrompt": "UserPromptSubmit", "preToolUse": "PreToolUse",
+                 "postToolUse": "PostToolUse", "postToolUseFailure": "PostToolUse", "stop": "Stop"}
+CURSOR_MATCHER = "Shell|Write|Delete|MCP:.*"
+# Gemini CLI (~/.gemini/settings.json): github.com/google-gemini/gemini-cli docs/hooks/reference.md.
+# Tool matchers are regexes; write_file, replace and run_shell_command are the built-ins that change files.
+GEMINI_EVENTS = {"SessionStart": "SessionStart", "BeforeAgent": "UserPromptSubmit", "BeforeTool": "PreToolUse",
+                 "AfterTool": "PostToolUse", "AfterAgent": "Stop"}
+GEMINI_MATCHER = "write_file|replace|run_shell_command|mcp_.*"
+# Copilot CLI (~/.copilot/hooks/*.json): docs.github.com/en/copilot/reference/hooks-reference. No matcher: its
+# tool names aren't all listed, and a missed tool would be a change oops can't undo.
+COPILOT_EVENTS = {"sessionStart": "SessionStart", "userPromptSubmitted": "UserPromptSubmit", "preToolUse": "PreToolUse",
+                  "postToolUse": "PostToolUse", "postToolUseFailure": "PostToolUse", "agentStop": "Stop"}
+ALL_EVENTS = sorted(set(HOOK_EVENTS) | set(CURSOR_EVENTS) | set(GEMINI_EVENTS) | set(COPILOT_EVENTS), key=len, reverse=True)
 # Matches a parsed command and also raw config text, where the quote after the path is escaped (\").
-OURS = re.compile(r"""(-m\s+oops_agent|[\\/]oops(\.exe)?\\?["']?|^oops)\s+hook\s+(%s)\b""" % "|".join(HOOK_EVENTS))
+OURS = re.compile(r"""(-m\s+oops_agent|[\\/]oops(\.exe)?\\?["']?|^oops)\s+hook\s+(%s)\b""" % "|".join(ALL_EVENTS))
 BLOCK_BEGIN = "# >>> oops hooks (managed by `oops setup codex --write`) >>>"
 BLOCK_END = "# <<< oops hooks <<<"
 COMMAND_MARK = "<!-- added by `oops setup --slash-command`; `oops setup --remove` deletes it -->"
@@ -36,6 +51,23 @@ def codex_home() -> Path:
 
 def claude_dir() -> Path:
     return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+
+
+def cursor_dir() -> Path:
+    return Path.home() / ".cursor"
+
+
+def gemini_dir() -> Path:
+    return Path(os.environ.get("GEMINI_CLI_HOME") or Path.home()) / ".gemini"
+
+
+def copilot_dir() -> Path:
+    return Path(os.environ.get("COPILOT_HOME") or Path.home() / ".copilot")
+
+
+CONFIGS = {"codex": lambda: codex_home() / "config.toml", "claude": lambda: claude_dir() / "settings.json",
+           "cursor": lambda: cursor_dir() / "hooks.json", "gemini": lambda: gemini_dir() / "settings.json",
+           "copilot": lambda: copilot_dir() / "hooks" / "oops.json"}
 
 
 def launcher() -> list:
@@ -270,7 +302,7 @@ def _load_claude(path: Path):
     except ValueError as e:
         raise SetupError("%s is not valid JSON (%s); nothing was changed." % (_show(path), e)) from None
     if not isinstance(data, dict) or not isinstance(data.get("hooks", {}), dict):
-        raise SetupError("%s has an unexpected shape; add the hooks by hand (`oops setup claude`)." % _show(path))
+        raise SetupError("%s has an unexpected shape; add the hooks by hand (`oops setup AGENT` prints them)." % _show(path))
     return old, data
 
 
@@ -386,6 +418,10 @@ def detect() -> list:
         found.append("codex")
     if claude_dir().exists() or shutil.which("claude"):
         found.append("claude")
+    for agent, folder, command in (("cursor", cursor_dir(), "cursor"), ("gemini", gemini_dir(), "gemini"),
+                                   ("copilot", copilot_dir(), "copilot")):
+        if folder.exists() or shutil.which(command):
+            found.append(agent)
     return found
 
 
@@ -401,7 +437,11 @@ def _original_hook_keys(path: Path) -> set:
 
 
 def remove_claude(messages: list) -> None:
-    path = claude_dir() / "settings.json"
+    _remove_nested(claude_dir() / "settings.json", messages)
+
+
+def _remove_nested(path: Path, messages: list) -> None:
+    """Take oops's groups out of a Claude-style {"hooks": {Event: [{"hooks": [...]}]}} file."""
     if not path.exists():
         messages.append("%s does not exist; nothing to remove." % _show(path))
         return
@@ -427,22 +467,131 @@ def remove_claude(messages: list) -> None:
         messages.append("%s has no oops hooks." % _show(path))
 
 
+# ---------------------------------------------------------------------------- gemini
+
+
+def gemini_hooks() -> dict:
+    out = {}
+    for ev, like in GEMINI_EVENTS.items():
+        hook = {"name": "oops", "type": "command", "command": hook_command(ev, "gemini"), "timeout": TIMEOUTS[like] * 1000}
+        group = {"matcher": GEMINI_MATCHER, "hooks": [hook]} if like in TOOL_EVENTS else {"hooks": [hook]}
+        out[ev] = [group]
+    return out
+
+
+def install_gemini(messages: list) -> None:
+    path = gemini_dir() / "settings.json"
+    existed = path.exists()
+    old, data = _load_claude(path)
+    hooks = data.setdefault("hooks", {})
+    for ev, groups in gemini_hooks().items():
+        hooks[ev] = _without_ours(hooks.get(ev, [])) + groups
+    new = _dump_like(old, data)
+    if _write(path, old, new, messages):
+        _remember(path, old if existed else None, new)
+        messages.append("New Gemini CLI sessions use it; restart any that are open.")
+
+
+# ---------------------------------------------------------------------------- cursor and copilot
+# Both list hook entries straight under each event: {"version": 1, "hooks": {"event": [{...}]}}
+
+
+def _entry_command(entry) -> str:
+    return (entry.get("command") or entry.get("bash") or "") if isinstance(entry, dict) else ""
+
+
+def cursor_hooks() -> dict:
+    out = {}
+    for ev, like in CURSOR_EVENTS.items():
+        entry = {"command": hook_command(ev, "cursor"), "timeout": TIMEOUTS[like]}
+        if like in TOOL_EVENTS:
+            entry["matcher"] = CURSOR_MATCHER
+        out[ev] = [entry]
+    return out
+
+
+def copilot_hooks() -> dict:
+    """A preToolUse command that exits non-zero denies the tool call in Copilot CLI, so the shell
+    line ends in success even if oops itself is gone (a timeout lets the call through anyway)."""
+    out = {}
+    for ev, like in COPILOT_EVENTS.items():
+        cmd = hook_command(ev, "copilot")
+        out[ev] = [{"type": "command", "bash": cmd + " || true", "powershell": "& %s; exit 0" % cmd,
+                    "timeoutSec": TIMEOUTS[like]}]
+    return out
+
+
+def _install_flat(path: Path, ours: dict, messages: list) -> bool:
+    existed = path.exists()
+    old, data = _load_claude(path)
+    data.setdefault("version", 1)
+    hooks = data.setdefault("hooks", {})
+    for ev, entries in ours.items():
+        hooks[ev] = [e for e in hooks.get(ev, []) if not is_ours(_entry_command(e))] + entries
+    new = _dump_like(old, data)
+    if _write(path, old, new, messages):
+        _remember(path, old if existed else None, new)
+        return True
+    return False
+
+
+def _remove_flat(path: Path, messages: list) -> None:
+    if not path.exists():
+        messages.append("%s does not exist; nothing to remove." % _show(path))
+        return
+    if _restore_exact(path, messages):
+        return
+    old, data = _load_claude(path)
+    hooks = data.get("hooks", {})
+    had = _original_hook_keys(path)
+    changed = False
+    for ev in list(hooks):
+        kept = [e for e in hooks[ev] if not is_ours(_entry_command(e))]
+        if kept != hooks[ev]:
+            changed = True
+            if kept or ev in had:
+                hooks[ev] = kept
+            else:
+                del hooks[ev]
+    if changed:
+        _write(path, old, _dump_like(old, data), messages)
+    else:
+        messages.append("%s has no oops hooks." % _show(path))
+
+
+def install_cursor(messages: list) -> None:
+    if _install_flat(cursor_dir() / "hooks.json", cursor_hooks(), messages):
+        messages.append("Cursor picks up hooks.json by itself; the next agent turn is recorded.")
+
+
+def install_copilot(messages: list) -> None:
+    if _install_flat(copilot_dir() / "hooks" / "oops.json", copilot_hooks(), messages):
+        messages.append("New Copilot CLI sessions use it; restart any that are open.")
+
+
 # ---------------------------------------------------------------------------- entry
 
 
+def installed_for(agent: str) -> bool:
+    p = CONFIGS[agent]()
+    try:
+        return p.exists() and is_ours(p.read_text(errors="ignore"))
+    except OSError:
+        return False
+
+
 def installed() -> dict:
-    out = {}
-    p = codex_home() / "config.toml"
-    out["codex"] = p.exists() and is_ours(p.read_text(errors="ignore"))
-    p = claude_dir() / "settings.json"
-    out["claude"] = p.exists() and is_ours(p.read_text(errors="ignore"))
-    return out
+    return {agent: installed_for(agent) for agent in CONFIGS}
 
 
 def printed(agent: str) -> str:
     """The hooks to paste by hand, for people who'd rather not let a tool edit their config."""
     if agent == "codex":
         return "# add to %s\n%s\n%s%s" % (_show(codex_home() / "config.toml"), BLOCK_BEGIN, codex_block(), BLOCK_END)
+    if agent in ("cursor", "copilot", "gemini"):
+        ours = {"cursor": cursor_hooks, "copilot": copilot_hooks, "gemini": gemini_hooks}[agent]()
+        doc = {"hooks": ours} if agent == "gemini" else {"version": 1, "hooks": ours}
+        return "// merge into %s\n%s" % (_show(CONFIGS[agent]()), json.dumps(doc, indent=2))
     return "// merge into %s\n%s" % (_show(claude_dir() / "settings.json"),
                                      json.dumps({"hooks": claude_hooks()}, indent=2))
 
@@ -452,16 +601,20 @@ def setup(agent: str, remove: bool = False, slash_command: bool = False) -> list
     if remove:
         if agent == "claude":
             remove_claude_command(messages)
-        (remove_codex if agent == "codex" else remove_claude)(messages)
+        {"codex": remove_codex, "claude": remove_claude, "gemini": lambda m: _remove_nested(gemini_dir() / "settings.json", m),
+         "cursor": lambda m: _remove_flat(cursor_dir() / "hooks.json", m),
+         "copilot": lambda m: _remove_flat(copilot_dir() / "hooks" / "oops.json", m)}[agent](messages)
         return messages
     check_interpreter()
     if not works(launcher()):
         raise SetupError("oops could not be started the way hooks would start it (%s). Install it with "
                          "`pipx install oops-agent` and run setup again." % " ".join(launcher()))
-    (install_codex if agent == "codex" else install_claude)(messages)
+    {"codex": install_codex, "claude": install_claude, "cursor": install_cursor, "gemini": install_gemini,
+     "copilot": install_copilot}[agent](messages)
     if slash_command:
         if agent == "claude":
             install_claude_command(messages)
-        else:  # Codex has no user-defined slash commands any more (custom prompts were replaced)
-            messages.append("No /oops command for Codex: it has no custom slash commands. Run `oops` in a terminal.")
+        else:  # only Claude Code has user-defined slash commands that oops installs
+            name = {"codex": "Codex", "cursor": "Cursor", "gemini": "Gemini CLI", "copilot": "Copilot CLI"}.get(agent, agent)
+            messages.append(f"No /oops command for {name}: no custom slash commands for oops to add. Run `oops` in a terminal.")
     return messages

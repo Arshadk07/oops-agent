@@ -8,6 +8,9 @@
 - `oops setup --slash-command` adds `/oops` to Claude Code (`~/.claude/commands/oops.md`): the agent shows the plan and runs the undo only after you confirm in the chat. `oops setup --remove` takes it out. Not available for Codex, which has no custom slash commands.
 - An undo that runs inside an agent's tool call (`/oops`, or `oops` in a terminal during a long command) no longer counts as that turn's change, so `oops` afterwards doesn't take it back like a redo.
 - Windows: restores no longer call `os.fchmod` (missing there before Python 3.13), and output that a Windows pipe can't encode is replaced instead of crashing. A Windows job (Python 3.12) runs the tests in CI.
+- Cursor, Gemini CLI and GitHub Copilot CLI: `oops setup` finds and connects them (`oops setup cursor|gemini|copilot`, `--remove`), from each agent's hook documentation. Cursor's own runs of `~/.claude/settings.json` hooks are recorded once.
+- `oops blame PATH`: for each line, the turn and step that last wrote it, or that you did, or that it predates oops (`--json` too).
+- Per-step undo: `oops diff N` numbers the turn's steps (tool calls that changed files, with tool and files); `oops undo N --step K` takes back one, with the same keep-what-changed-since rule, and `oops redo` brings it back.
 
 ## 0.1.2
 

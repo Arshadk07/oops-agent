@@ -1,11 +1,12 @@
 """oops: take back what your AI coding agent just did."""
 import argparse
+import json
 import os
 import sys
 import time
 
-from . import __version__, hook, install, undo
-from .store import Store, StoreError, git, project_root
+from . import __version__, blame, hook, install, undo
+from .store import Store, StoreError, git, is_secret, project_root
 
 USE_COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
 
@@ -57,7 +58,16 @@ def describe(before, after, by: str = "the agent") -> str:
 def header(t: undo.Turn) -> str:
     who = "your undo" if t.agent == undo.OOPS else t.agent
     prompt = ' · "%s"' % t.prompt if t.prompt else ""
-    return "%s · %s · %s%s" % (c("Turn %d" % t.number, "1"), who, ago(t.started), prompt)
+    step = " · step %d (%s)" % (t.step, undo.step_tool(t)) if t.step else ""
+    return "%s%s · %s · %s%s" % (c("Turn %d" % t.number, "1"), step, who, ago(t.started), prompt)
+
+
+def pick_step(turn: undo.Turn, k: int) -> undo.Turn:
+    all_steps = undo.steps(turn)
+    if not 1 <= k <= len(all_steps):
+        sys.exit("oops: turn %d has %d step%s (see `oops diff %d`)."
+                 % (turn.number, len(all_steps), "" if len(all_steps) == 1 else "s", turn.number))
+    return all_steps[k - 1]
 
 
 def pick_turn(store: Store, number, all_turns: list, redo=False):
@@ -98,6 +108,8 @@ def cmd_undo(args, redo=False) -> int:
     store = store_here()
     all_turns = undo.turns(store)
     turn = pick_turn(store, getattr(args, "turn", None), all_turns, redo=redo)
+    if getattr(args, "step", None):
+        turn = pick_step(turn, args.step)
     p = undo.plan(store, turn, only=[project_path(store, f) for f in getattr(args, "file", None) or []] or None)
     ch = undo.changes(store, turn)
     print(header(turn))
@@ -123,7 +135,7 @@ def cmd_undo(args, redo=False) -> int:
         return 0
     count = len(p.restore) + (len(conflicts) if args.force else len(p.merges))
     if not count:
-        print("Every file this turn changed was edited again since. Nothing was changed.")
+        print("Every file this %s changed was edited again since. Nothing was changed." % ("step" if turn.step else "turn"))
         return 1
     if not confirm("%s these %d change%s?" % ("Redo" if redo else "Undo", count, "" if count == 1 else "s"), args.yes):
         print("Nothing was changed.")
@@ -156,6 +168,8 @@ def cmd_list(args) -> int:
         agent = "undo" if t.agent == undo.OOPS else t.agent
         target = next((x.number for x in all_turns if x.full_key == t.undoes), "?")
         prompt = t.prompt or ("undo of turn %s" % target if t.agent == undo.OOPS else "")
+        if t.agent == undo.OOPS and t.records[0].get("undoes_step"):
+            prompt += " step %d" % t.records[0]["undoes_step"]
         tag = c("  (undone)", "33") if t.number in done else ""
         print("%3d  %-11s  %-7s %5d  %s%s" % (t.number, ago(t.started), agent, n, prompt[:60], tag))
     return 0
@@ -165,11 +179,15 @@ def cmd_diff(args) -> int:
     store = store_here()
     all_turns = undo.turns(store)
     turn = pick_turn(store, args.turn, all_turns)
+    if args.step:
+        turn = pick_step(turn, args.step)
     ch = undo.changes(store, turn)
     print(header(turn))
     if not ch:
-        print("  This turn changed no files.")
+        print("  This %s changed no files." % ("step" if turn.step else "turn"))
         return 0
+    if not turn.step:
+        print_steps(store, turn)
     wins = undo._windows(turn)
     with store.lock():  # reads snapshot contents: see undo.plan()
         r = git(["-c", "color.ui=%s" % ("always" if USE_COLOR else "never"), "diff", wins[0][0], wins[-1][1], "--", *ch],
@@ -178,9 +196,64 @@ def cmd_diff(args) -> int:
     return 0
 
 
+def print_steps(store: Store, turn: undo.Turn) -> None:
+    """One line per tool call that changed files, numbered for `oops undo N --step K`."""
+    quiet = 0
+    for st in undo.steps(turn):
+        files = sorted(undo.changes(store, st))
+        if not files:
+            quiet += 1
+            continue
+        more = " (+%d more)" % (len(files) - 3) if len(files) > 3 else ""
+        print("  %s  %-12s %s%s" % (c("step %d" % st.step, "1"), undo.step_tool(st)[:12], ", ".join(files[:3]), more))
+    if quiet:
+        print(c("  (%d other tool call%s changed no files)" % (quiet, "" if quiet == 1 else "s"), "2"))
+    print(c("  undo one step: oops undo %d --step K" % turn.number, "2"))
+
+
+def cmd_blame(args) -> int:
+    store = store_here()
+    path = project_path(store, args.path)
+    full = store.root / path
+    if not path or full.is_dir():
+        sys.exit("oops: blame works on a file, not a folder.")
+    if is_secret(path):
+        sys.exit("oops: %s looks like a secret, so it is never snapshotted." % path)
+    try:
+        data = full.read_bytes()
+    except FileNotFoundError:
+        sys.exit("oops: %s does not exist now (`oops list` and `oops diff N` show what deleted it)." % path)
+    if b"\0" in data[:8192]:
+        sys.exit("oops: %s is a binary file." % path)
+    try:
+        rows = blame.blame(store, path, data)
+    except blame.NotRecorded:
+        sys.exit("oops: no snapshot has %s (new since the last one, ignored, or too big)." % path)
+    if args.json:
+        lines = [{"line": n, "text": line.decode("utf-8", "replace").rstrip("\r\n"), **o.as_dict()}
+                 for n, (line, o) in enumerate(rows, 1)]
+        print(json.dumps({"path": path, "lines": lines}, ensure_ascii=False, indent=1))
+        return 0
+    for n, (line, o) in enumerate(rows, 1):
+        print("%s %4d) %s" % (blame_tag(o), n, line.decode("utf-8", "replace").rstrip("\r\n")))
+    return 0
+
+
+def blame_tag(o: blame.Origin) -> str:
+    """Fixed-width columns, like git blame: who, when, which prompt."""
+    when = time.strftime("%Y-%m-%d %H:%M", time.localtime(o.ts)) if o.ts else ""
+    if o.kind == blame.AGENT:
+        who = "#%d s%d" % (o.turn, o.step)
+        agent = "undo" if o.agent == undo.OOPS else o.agent
+        prompt = '"%s"' % (o.prompt[:20] + "…" if len(o.prompt) > 21 else o.prompt) if o.prompt else ""
+        return "%-9s %-7s %-16s %-24s" % (who, agent, when, prompt)
+    label = {blame.BEFORE: "(before oops)", blame.YOU: "(you)", blame.UNSAVED: "(not snapshotted yet)"}[o.kind]
+    return c("%-9s %-7s %-16s %-24s" % ("", "", when if o.kind == blame.YOU else "", label), "2")
+
+
 def cmd_status(args) -> int:
     hooks = install.installed()
-    for agent in ("codex", "claude"):
+    for agent in hook.AGENTS:
         print("%-7s hooks %s" % (agent, c("installed", "32") if hooks[agent] else c("not installed", "33")))
     if install.command_installed():
         print("claude  /oops command installed")
@@ -215,8 +288,8 @@ def cmd_setup(args) -> int:
     if args.agent is None:  # `oops setup`: every agent found on this machine, written with a backup
         agents = install.detect()
         if not agents:
-            print("oops: found neither Codex nor Claude Code. Install one, or name it: "
-                  "`oops setup codex --write`.", file=sys.stderr)
+            print("oops: found no supported agent (Codex, Claude Code, Cursor, Gemini CLI, Copilot CLI). "
+                  "Install one, or name it: `oops setup codex --write`.", file=sys.stderr)
             return 1
         code = 0
         for agent in agents:
@@ -288,17 +361,22 @@ def main(argv=None) -> int:
     p = sub.add_parser("undo", help="undo the last agent turn (or turn N)")
     p.add_argument("turn", nargs="?", type=int)
     p.add_argument("--file", action="append", help="only this file or folder (repeatable)")
+    p.add_argument("--step", type=int, metavar="K", help="only tool call K of the turn (numbered in `oops diff N`)")
     undo_flags(p)
     p = sub.add_parser("redo", help="take back the last undo")
     undo_flags(p)
     p = sub.add_parser("list", help="recent agent turns")
     p.add_argument("-n", type=int, default=15)
     p.add_argument("--all", action="store_true", help="include your undos")
-    p = sub.add_parser("diff", help="what a turn changed")
+    p = sub.add_parser("diff", help="what a turn changed, step by step")
     p.add_argument("turn", nargs="?", type=int)
+    p.add_argument("--step", type=int, metavar="K", help="only tool call K")
+    p = sub.add_parser("blame", help="which agent turn last wrote each line of a file")
+    p.add_argument("path")
+    p.add_argument("--json", action="store_true", help="machine-readable output")
     sub.add_parser("status", help="hooks, snapshot store and speed")
     p = sub.add_parser("setup", help="connect oops to your agents (all it finds, or the one named)")
-    p.add_argument("agent", nargs="?", choices=["codex", "claude"],
+    p.add_argument("agent", nargs="?", choices=hook.AGENTS,
                    help="only this agent; without --write, print its hooks to add by hand")
     p.add_argument("--write", action="store_true", help="edit the agent's config (with a backup)")
     p.add_argument("--remove", action="store_true", help="take oops's hooks (and /oops) out again")
@@ -313,7 +391,7 @@ def main(argv=None) -> int:
     p.add_argument("--cwd", help=argparse.SUPPRESS)
     p = sub.add_parser("hook", help=argparse.SUPPRESS)
     p.add_argument("event")
-    p.add_argument("--agent", choices=["codex", "claude"], required=True)
+    p.add_argument("--agent", choices=hook.AGENTS, required=True)
 
     for stream in (sys.stdout, sys.stderr):  # a Windows pipe is cp1252: print "?" rather than crash on "✓"
         if hasattr(stream, "reconfigure"):
@@ -335,4 +413,4 @@ def main(argv=None) -> int:
 
 def dispatch(args) -> int:
     return {"redo": lambda a: cmd_undo(a, redo=True), "list": cmd_list, "diff": cmd_diff, "status": cmd_status,
-            "setup": cmd_setup, "snapshot": cmd_snapshot, "maintain": cmd_maintain}[args.cmd](args)
+            "setup": cmd_setup, "snapshot": cmd_snapshot, "maintain": cmd_maintain, "blame": cmd_blame}[args.cmd](args)
