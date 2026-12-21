@@ -57,7 +57,16 @@ def describe(before, after, by: str = "the agent") -> str:
 def header(t: undo.Turn) -> str:
     who = "your undo" if t.agent == undo.OOPS else t.agent
     prompt = ' · "%s"' % t.prompt if t.prompt else ""
-    return "%s · %s · %s%s" % (c("Turn %d" % t.number, "1"), who, ago(t.started), prompt)
+    step = " · step %d (%s)" % (t.step, undo.step_tool(t)) if t.step else ""
+    return "%s%s · %s · %s%s" % (c("Turn %d" % t.number, "1"), step, who, ago(t.started), prompt)
+
+
+def pick_step(turn: undo.Turn, k: int) -> undo.Turn:
+    all_steps = undo.steps(turn)
+    if not 1 <= k <= len(all_steps):
+        sys.exit("oops: turn %d has %d step%s (see `oops diff %d`)."
+                 % (turn.number, len(all_steps), "" if len(all_steps) == 1 else "s", turn.number))
+    return all_steps[k - 1]
 
 
 def pick_turn(store: Store, number, all_turns: list, redo=False):
@@ -91,6 +100,8 @@ def cmd_undo(args, redo=False) -> int:
     store = store_here()
     all_turns = undo.turns(store)
     turn = pick_turn(store, getattr(args, "turn", None), all_turns, redo=redo)
+    if getattr(args, "step", None):
+        turn = pick_step(turn, args.step)
     p = undo.plan(store, turn, only=[project_path(store, f) for f in getattr(args, "file", None) or []] or None)
     ch = undo.changes(store, turn)
     print(header(turn))
@@ -107,7 +118,7 @@ def cmd_undo(args, redo=False) -> int:
         print("  %s  %s  %s" % (tag, path, c("(%s)" % note, "2")))
     count = len(p.restore) + (len(p.conflicts) if args.force else 0)
     if not count:
-        print("Every file this turn changed was edited again since. Nothing was changed.")
+        print("Every file this %s changed was edited again since. Nothing was changed." % ("step" if turn.step else "turn"))
         return 1
     if not confirm("%s these %d change%s?" % ("Redo" if redo else "Undo", count, "" if count == 1 else "s"), args.yes):
         print("Nothing was changed.")
@@ -136,6 +147,8 @@ def cmd_list(args) -> int:
         agent = "undo" if t.agent == undo.OOPS else t.agent
         target = next((x.number for x in all_turns if x.full_key == t.undoes), "?")
         prompt = t.prompt or ("undo of turn %s" % target if t.agent == undo.OOPS else "")
+        if t.agent == undo.OOPS and t.records[0].get("undoes_step"):
+            prompt += " step %d" % t.records[0]["undoes_step"]
         tag = c("  (undone)", "33") if t.number in done else ""
         print("%3d  %-11s  %-7s %5d  %s%s" % (t.number, ago(t.started), agent, n, prompt[:60], tag))
     return 0
@@ -145,17 +158,36 @@ def cmd_diff(args) -> int:
     store = store_here()
     all_turns = undo.turns(store)
     turn = pick_turn(store, args.turn, all_turns)
+    if args.step:
+        turn = pick_step(turn, args.step)
     ch = undo.changes(store, turn)
     print(header(turn))
     if not ch:
-        print("  This turn changed no files.")
+        print("  This %s changed no files." % ("step" if turn.step else "turn"))
         return 0
+    if not turn.step:
+        print_steps(store, turn)
     wins = undo._windows(turn)
     with store.lock():  # reads snapshot contents: see undo.plan()
         r = git(["-c", "color.ui=%s" % ("always" if USE_COLOR else "never"), "diff", wins[0][0], wins[-1][1], "--", *ch],
                 env={"GIT_DIR": str(store.gitdir), "GIT_LITERAL_PATHSPECS": "1"})
     sys.stdout.write(r.stdout.decode(errors="replace"))
     return 0
+
+
+def print_steps(store: Store, turn: undo.Turn) -> None:
+    """One line per tool call that changed files, numbered for `oops undo N --step K`."""
+    quiet = 0
+    for st in undo.steps(turn):
+        files = sorted(undo.changes(store, st))
+        if not files:
+            quiet += 1
+            continue
+        more = " (+%d more)" % (len(files) - 3) if len(files) > 3 else ""
+        print("  %s  %-12s %s%s" % (c("step %d" % st.step, "1"), undo.step_tool(st)[:12], ", ".join(files[:3]), more))
+    if quiet:
+        print(c("  (%d other tool call%s changed no files)" % (quiet, "" if quiet == 1 else "s"), "2"))
+    print(c("  undo one step: oops undo %d --step K" % turn.number, "2"))
 
 
 def cmd_status(args) -> int:
@@ -264,14 +296,16 @@ def main(argv=None) -> int:
     p = sub.add_parser("undo", help="undo the last agent turn (or turn N)")
     p.add_argument("turn", nargs="?", type=int)
     p.add_argument("--file", action="append", help="only this file or folder (repeatable)")
+    p.add_argument("--step", type=int, metavar="K", help="only tool call K of the turn (numbered in `oops diff N`)")
     undo_flags(p)
     p = sub.add_parser("redo", help="take back the last undo")
     undo_flags(p)
     p = sub.add_parser("list", help="recent agent turns")
     p.add_argument("-n", type=int, default=15)
     p.add_argument("--all", action="store_true", help="include your undos")
-    p = sub.add_parser("diff", help="what a turn changed")
+    p = sub.add_parser("diff", help="what a turn changed, step by step")
     p.add_argument("turn", nargs="?", type=int)
+    p.add_argument("--step", type=int, metavar="K", help="only tool call K")
     sub.add_parser("status", help="hooks, snapshot store and speed")
     p = sub.add_parser("setup", help="connect oops to your agents (all it finds, or the one named)")
     p.add_argument("agent", nargs="?", choices=["codex", "claude"],
