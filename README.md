@@ -146,7 +146,7 @@ In Claude Code, Cursor and Gemini CLI, read-only tools (read, search, web) skip 
 |---|---|---|---|
 | Codex CLI | `~/.codex/config.toml` | SessionStart, UserPromptSubmit, Pre/PostToolUse, Stop | `tool_use_id`, turns by `turn_id` |
 | Claude Code | `~/.claude/settings.json` | same | `tool_use_id`, turns counted from prompts |
-| Cursor | `~/.cursor/hooks.json` | sessionStart, beforeSubmitPrompt, preToolUse, postToolUse(Failure), stop ([docs](https://docs.grok.com/build/agents-window/hooks)) | `tool_use_id`, turns by `generation_id` |
+| Cursor | `~/.cursor/hooks.json` | sessionStart, beforeSubmitPrompt, preToolUse, postToolUse(Failure), stop ([docs](https://cursor.com/docs/agent/hooks)) | `tool_use_id`, turns by `generation_id` |
 | Gemini CLI | `~/.gemini/settings.json` | SessionStart, BeforeAgent, BeforeTool, AfterTool, AfterAgent ([docs](https://github.com/google-gemini/gemini-cli/blob/main/docs/hooks/reference.md)) | tool name + arguments (no id in the payload) |
 | Copilot CLI | `~/.copilot/hooks/oops.json` | sessionStart, userPromptSubmitted, preToolUse, postToolUse(Failure), agentStop ([docs](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-hooks-reference)) | tool name + arguments (no id in the payload) |
 
