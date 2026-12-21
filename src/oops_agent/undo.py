@@ -73,12 +73,26 @@ def turns(store: Store) -> list:
     return order
 
 
+def _undo_spans(all_records: list) -> list:
+    """(pre_record, post_record) of every undo, in order."""
+    spans = {}
+    for r in all_records:
+        if r.get("agent") == OOPS and r.get("event") in ("pre", "post"):
+            spans.setdefault(r.get("turn"), {})[r["event"]] = r
+    return sorted(((s["pre"], s["post"]) for s in spans.values() if "pre" in s and "post" in s),
+                  key=lambda s: s[0]["id"])
+
+
 def _windows(turn: Turn, all_records: list | None = None) -> list:
     """(before_commit, after_commit, started_ts, before_id, after_id) for every tool call in the turn.
 
     A tool call without its PostToolUse (it failed, or you pressed Esc) ends at the turn's next
     snapshot. If the turn has none, the call is dropped: ending it at a later turn's snapshot
-    would count everything you did in between as the agent's."""
+    would count everything you did in between as the agent's.
+
+    An undo that ran inside a tool call (`/oops` from the chat, or `oops` in a terminal while a
+    long command runs) is cut out of it: what the undo changed is the undo's, not the agent's."""
+    spans = _undo_spans(all_records or []) if turn.agent != OOPS else []
     out, used = [], set()
     recs = turn.records
     for i, r in enumerate(recs):
@@ -94,8 +108,14 @@ def _windows(turn: Turn, all_records: list | None = None) -> list:
         if end is None:
             later = [x for x in recs[i + 1:] if x.get("event") in ("pre", "post", "stop")]
             end = later[0] if later else None
-        if end is not None:
-            out.append((r["commit"], end["commit"], r.get("ts", 0), r["id"], end["id"]))
+        if end is None:
+            continue
+        start = r
+        for pre, post in spans:
+            if start["id"] < pre["id"] and post["id"] < end["id"]:
+                out.append((start["commit"], pre["commit"], r.get("ts", 0), start["id"], pre["id"]))
+                start = post
+        out.append((start["commit"], end["commit"], r.get("ts", 0), start["id"], end["id"]))
     return out
 
 
@@ -130,10 +150,12 @@ class Change:
     interleaved: bool = False  # someone else changed it between two of the agent's tool calls
 
 
-def details(store: Store, turn: Turn) -> dict:
+def details(store: Store, turn: Turn, all_records: list | None = None) -> dict:
     """{path: Change} for everything the agent changed during the turn's tool calls."""
+    if all_records is None:
+        all_records = store.records()
     result, ended = {}, {}
-    for a, b, ts, start_id, end_id in _windows(turn):
+    for a, b, ts, start_id, end_id in _windows(turn, all_records):
         for path, old, new in _raw_diff(store, a, b):
             ch = result.get(path)
             if ch is None:
@@ -150,7 +172,7 @@ def details(store: Store, turn: Turn) -> dict:
 
 def changes(store: Store, turn: Turn, all_records: list | None = None) -> dict:
     """{path: (before, after)}: what the agent changed during the turn's tool calls."""
-    return {p: (ch.before, ch.after) for p, ch in details(store, turn).items()}
+    return {p: (ch.before, ch.after) for p, ch in details(store, turn, all_records).items()}
 
 
 def blob_sha(data: bytes) -> str:

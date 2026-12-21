@@ -118,6 +118,9 @@ def cmd_undo(args, redo=False) -> int:
         tag = c("overwrite", "31") if args.force else c("keep   ", "36")
         note = "%s%s" % (why, "" if args.force else "; use --force to put it back anyway")
         print("  %s  %s  %s" % (tag, path, c("(%s)" % note, "2")))
+    if args.dry_run:
+        print("Dry run: nothing was changed.")
+        return 0
     count = len(p.restore) + (len(conflicts) if args.force else len(p.merges))
     if not count:
         print("Every file this turn changed was edited again since. Nothing was changed.")
@@ -278,6 +281,7 @@ def main(argv=None) -> int:
         p.add_argument("-y", "--yes", action="store_true", help="don't ask for confirmation")
         p.add_argument("--force", action="store_true",
                        help="put back whole files, even ones edited since the turn (no line merge)")
+        p.add_argument("--dry-run", action="store_true", help="only show what would be put back; change nothing")
 
     p = sub.add_parser("undo", help="undo the last agent turn (or turn N)")
     p.add_argument("turn", nargs="?", type=int)

@@ -273,6 +273,33 @@ def test_redo_says_your_undo_made_the_change(project, agent, monkeypatch, capsys
     assert (project / "new.txt").exists()
 
 
+def test_dry_run_shows_the_plan_and_changes_nothing(project, agent):
+    agent.prompt("x")
+    agent.tool(lambda: (project / "README.md").unlink())
+    agent.stop()
+    r = oops(["undo", "--dry-run"], project, input="")
+    assert r.returncode == 0, r.stderr
+    assert "restore  README.md" in r.stdout and "Dry run: nothing was changed." in r.stdout
+    assert not (project / "README.md").exists()
+
+
+def test_the_plan_shows_merged_files_with_their_hunks(project, agent, monkeypatch, capsys):
+    f = project / "notes.txt"
+    lines = ["line %d\n" % i for i in range(1, 13)]
+    f.write_text("".join(lines))
+    agent.prompt("edit notes")
+    agent.tool(lambda: f.write_text("".join(["agent\n", *lines[1:]])))
+    agent.stop()
+    f.write_text("".join(["agent\n", *lines[1:-1], "mine\n"]))
+    monkeypatch.chdir(project)
+    assert cli.main(["--dry-run"]) == 0
+    assert "merge    notes.txt  (undid 1 agent hunk; your edits stay)" in capsys.readouterr().out
+    assert cli.main(["-y"]) == 0
+    out = capsys.readouterr().out
+    assert "0 restored, 1 merged, 0 removed" in out
+    assert f.read_text() == "".join([*lines[:-1], "mine\n"])
+
+
 def test_a_file_edited_while_you_confirm_is_kept_and_reported(project, agent, monkeypatch, capsys):
     agent.prompt("x")
     agent.tool(lambda: (project / "README.md").write_text("agent\n"))

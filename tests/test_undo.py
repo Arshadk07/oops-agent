@@ -482,3 +482,23 @@ def test_force_still_overwrites_a_file_changed_after_the_plan(project, agent):
     f.write_text("late\n")
     r = undo.apply(store, p, force=True)
     assert r["kept"] == {} and f.read_text() == "# demo\n"
+
+
+# ----------------------------------------------------------------------------- undo from inside the chat
+
+
+def test_an_undo_run_inside_a_tool_call_is_not_counted_as_the_agents(project):
+    a = Agent(project, agent="claude")
+    a.start()
+    a.prompt("edit")
+    a.tool(lambda: (project / "README.md").write_text("agent\n"), name="Write")
+    a.stop()
+    store = Store(project)
+    first = undo.turns(store)[-1]
+    a.prompt("/oops")
+    a.tool(lambda: undo.apply(store, undo.plan(store, first)), name="Bash")  # the agent runs `oops undo -y`
+    a.stop()
+    assert (project / "README.md").read_text() == "# demo\n"
+    chat = [t for t in undo.turns(store) if t.prompt == "/oops"][0]
+    assert undo.changes(store, chat) == {}
+    assert first.number in undo.undone_turns(undo.turns(store))
