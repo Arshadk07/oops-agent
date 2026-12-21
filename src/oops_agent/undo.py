@@ -5,11 +5,13 @@ only inside its tool calls: the snapshot just before a tool runs against the one
 Edits you make between tool calls, or after the turn, are not counted as the agent's.
 
 Undoing a turn restores each file it changed, but only if the file still looks exactly as the
-agent left it. If you (or a later turn) edited it since, the file is left alone and reported.
+agent left it. If you (or a later turn) edited a text file since, only the agent's own hunks are
+taken back and every hunk you also touched stays yours; anything else is left alone and reported.
 """
 import contextlib
 import hashlib
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -185,17 +187,27 @@ def _file_mode(st_mode: int) -> str:
 
 
 @dataclass
+class Merge:
+    """A text file you edited after the turn: the agent's hunks taken back, yours kept."""
+    mode: str
+    data: bytes  # the merged file
+    undone: int  # agent hunks taken back
+    kept: int  # agent hunks left in place because you edited the same lines
+
+
+@dataclass
 class Plan:
     turn: Turn
     restore: dict = field(default_factory=dict)  # path -> (mode, sha) to put back; ABSENT means delete
     conflicts: dict = field(default_factory=dict)  # path -> reason
+    merges: dict = field(default_factory=dict)  # path -> Merge
     already: list = field(default_factory=list)
     partial: bool = False  # only some files were asked for (--file)
-    force_targets: dict = field(default_factory=dict)  # conflicts -> what --force puts back
+    force_targets: dict = field(default_factory=dict)  # conflicts and merges -> what --force puts back
 
     @property
     def empty(self) -> bool:
-        return not self.restore and not self.conflicts
+        return not self.restore and not self.conflicts and not self.merges
 
 
 def plan(store: Store, turn: Turn, only: list | None = None) -> Plan:
@@ -230,10 +242,72 @@ def _plan(store: Store, turn: Turn, only: list | None = None) -> Plan:
                 p.conflicts[path] = why
             else:
                 p.restore[path] = ch.before
+        elif now == ABSENT:
+            p.conflicts[path] = "deleted since this turn"
         else:
-            p.conflicts[path] = "changed since this turn" if now != ABSENT else "deleted since this turn"
+            m = _merge(store, path, ch, now)
+            if m:
+                p.merges[path] = m
+            else:
+                p.conflicts[path] = "changed since this turn"
     _folders_in_the_way(store.root, p)
     return p
+
+
+REGULAR = ("100644", "100755")
+
+
+def _merge(store: Store, path: str, ch: Change, now: tuple):
+    """Three-way merge of a text file you edited after the turn: base is the agent's version,
+    ours is the file now, theirs is the file before the turn. Hunks only the agent touched go
+    back; where your edits overlap or touch the agent's, your lines win. None when it can't be
+    done cleanly (binary, not UTF-8, a link, or nothing of the agent's left to take back)."""
+    if ch.before[0] not in REGULAR or ch.after[0] not in REGULAR or now[0] not in REGULAR:
+        return None
+    try:
+        ours = (store.root / path).read_bytes()
+    except OSError:
+        return None
+    if blob_sha(ours) != now[1]:
+        return None  # changed while we were looking
+    blobs = _blobs(store, [ch.before[1], ch.after[1]])
+    theirs, base = blobs[ch.before[1]], blobs[ch.after[1]]
+    if not all(_is_text(x) for x in (ours, base, theirs)):
+        return None
+    env = {"GIT_DIR": str(store.gitdir)}
+    with tempfile.TemporaryDirectory(prefix="merge-", dir=store.dir) as tmp:
+        files = []
+        for name, data in (("ours", ours), ("base", base), ("theirs", theirs)):
+            f = os.path.join(tmp, name)
+            with open(f, "wb") as out:
+                out.write(data)
+            files.append(f)
+        # without --ours the exit code counts the overlapping hunks (up to 127; more is an error)
+        counted = git(["merge-file", "-p", *files], env=env, check=False)
+        merged = git(["merge-file", "-p", "--ours", *files], env=env, check=False)
+        if not 0 <= counted.returncode <= 127 or merged.returncode != 0:
+            return None
+        result = os.path.join(tmp, "result")
+        with open(result, "wb") as out:
+            out.write(merged.stdout)
+        diff = git(["diff", "--no-index", "--no-color", "--no-ext-diff", "-U0", files[0], result], env=env, check=False)
+    if diff.returncode not in (0, 1):
+        return None
+    undone = len(re.findall(rb"^@@ ", diff.stdout, flags=re.M))
+    if not undone:
+        return None  # every agent hunk overlaps your edits: the whole file stays yours
+    mode = ch.before[0] if now[0] == ch.after[0] else now[0]  # a mode change you made yourself stays
+    return Merge(mode, merged.stdout, undone, counted.returncode)
+
+
+def _is_text(data: bytes) -> bool:
+    if b"\0" in data:
+        return False
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
 
 
 def _unignores(store: Store, ch: Change) -> bool:
@@ -303,16 +377,17 @@ def _blobs(store: Store, shas: list) -> dict:
 
 def apply(store: Store, p: Plan, force: bool = False) -> dict:
     """Put the files back. Takes a snapshot before and after, so this undo can itself be undone
-    (`oops redo`). Returns {"restored": [...], "deleted": [...], "skipped": {...}}."""
-    targets = dict(p.restore)
-    if force:
-        for path in p.conflicts:
+    (`oops redo`). Returns {"restored": [...], "merged": [...], "deleted": [...], "skipped": {...}}."""
+    targets, merges = dict(p.restore), dict(p.merges)
+    if force:  # whole files back, whatever is there now
+        for path in [*p.conflicts, *p.merges]:
             targets[path] = p.force_targets[path]
+        merges = {}
     root = store.root
     key = "undo-%d-%d" % (p.turn.number, int(time.time() * 1000))
     base = {"agent": OOPS, "session": OOPS, "turn": key, "undoes_key": list(p.turn.full_key),
             "partial": p.partial, "tool": "undo", "tool_use_id": key}
-    result = {"restored": [], "deleted": [], "skipped": {}}
+    result = {"restored": [], "merged": [], "deleted": [], "skipped": {}}
     with store.lock():
         # read the old contents under the lock: maintain() briefly stops borrowing the project's
         # objects while it checks the store is self-contained, and does that under this lock
@@ -344,6 +419,15 @@ def apply(store: Store, p: Plan, force: bool = False) -> dict:
             try:
                 _write(root / path, mode, blobs[sha])
                 result["restored"].append(path)
+            except OSError as e:
+                result["skipped"][path] = str(e)
+        for path, m in sorted(merges.items()):
+            if not _inside(root, root / path):
+                result["skipped"][path] = "outside the project through a symlink"
+                continue
+            try:
+                _write(root / path, m.mode, m.data)
+                result["merged"].append(path)
             except OSError as e:
                 result["skipped"][path] = str(e)
         store.snapshot(dict(base, event="post"))

@@ -87,6 +87,13 @@ def confirm(question: str, yes: bool) -> bool:
     return input("%s [y/N] " % question).strip().lower() in ("y", "yes")
 
 
+def merge_note(m: undo.Merge) -> str:
+    hunks = "undid %d agent hunk%s" % (m.undone, "" if m.undone == 1 else "s")
+    if m.kept:
+        return "%s; kept %d you also edited" % (hunks, m.kept)
+    return "%s; your edits stay" % hunks
+
+
 def cmd_undo(args, redo=False) -> int:
     store = store_here()
     all_turns = undo.turns(store)
@@ -101,11 +108,17 @@ def cmd_undo(args, redo=False) -> int:
         verb = c("remove ", "33") if target == undo.ABSENT else c("restore", "32")
         by = "your undo" if turn.agent == undo.OOPS else "the agent"
         print("  %s  %s  %s" % (verb, path, c("(%s)" % describe(*ch[path], by=by), "2")))
-    for path, why in sorted(p.conflicts.items()):
+    conflicts = dict(p.conflicts)
+    if args.force:  # --force puts whole files back, merges included
+        conflicts.update({path: "changed since this turn" for path in p.merges})
+    else:
+        for path, m in sorted(p.merges.items()):
+            print("  %s  %s  %s" % (c("merge  ", "35"), path, c("(%s)" % merge_note(m), "2")))
+    for path, why in sorted(conflicts.items()):
         tag = c("overwrite", "31") if args.force else c("keep   ", "36")
         note = "%s%s" % (why, "" if args.force else "; use --force to put it back anyway")
         print("  %s  %s  %s" % (tag, path, c("(%s)" % note, "2")))
-    count = len(p.restore) + (len(p.conflicts) if args.force else 0)
+    count = len(p.restore) + (len(conflicts) if args.force else len(p.merges))
     if not count:
         print("Every file this turn changed was edited again since. Nothing was changed.")
         return 1
@@ -113,7 +126,9 @@ def cmd_undo(args, redo=False) -> int:
         print("Nothing was changed.")
         return 1
     r = undo.apply(store, p, force=args.force)
-    print(c("✓", "32"), "Done: %d restored, %d removed. Nothing else was touched." % (len(r["restored"]), len(r["deleted"])))
+    merged = ", %d merged" % len(r["merged"]) if r["merged"] else ""
+    print(c("✓", "32"), "Done: %d restored%s, %d removed. Nothing else was touched."
+          % (len(r["restored"]), merged, len(r["deleted"])))
     for path, why in r["skipped"].items():
         print("  skipped %s (%s)" % (path, why))
     if not redo:
@@ -259,7 +274,8 @@ def main(argv=None) -> int:
 
     def undo_flags(p):
         p.add_argument("-y", "--yes", action="store_true", help="don't ask for confirmation")
-        p.add_argument("--force", action="store_true", help="also put back files edited since the turn")
+        p.add_argument("--force", action="store_true",
+                       help="put back whole files, even ones edited since the turn (no line merge)")
 
     p = sub.add_parser("undo", help="undo the last agent turn (or turn N)")
     p.add_argument("turn", nargs="?", type=int)

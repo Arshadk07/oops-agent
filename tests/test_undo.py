@@ -359,3 +359,88 @@ def test_turn_numbers_survive_maintenance(project, agent):
     store.maintain(keep_days=7)
     after = {t.prompt: t.number for t in undo.turns(store)}
     assert after == {"turn 1": before["turn 1"]}
+
+
+# ----------------------------------------------------------------------------- line merge
+
+LINES = ["line %d\n" % i for i in range(1, 13)]
+
+
+def text(*changes):
+    """LINES with some replaced: text((2, "x\n"), ...)."""
+    out = list(LINES)
+    for i, new in changes:
+        out[i - 1] = new
+    return "".join(out)
+
+
+def agent_edits_then_you_edit(project, agent, yours):
+    f = project / "notes.txt"
+    f.write_text(text())
+    run(["git", "add", "notes.txt"], project)
+    agent.prompt("edit notes")
+    agent.tool(lambda: f.write_text(text((2, "agent 2\n"), (9, "agent 9\n"))))
+    agent.stop()
+    f.write_text(yours)
+    return f
+
+
+def test_agent_only_hunks_are_undone_and_your_edits_kept(project, agent):
+    f = agent_edits_then_you_edit(project, agent, text((2, "agent 2\n"), (5, "mine 5\n"), (9, "agent 9\n")))
+    p, r = undo_last(project)
+    assert p.conflicts == {} and p.merges["notes.txt"].undone == 2 and p.merges["notes.txt"].kept == 0
+    assert r["merged"] == ["notes.txt"]
+    assert f.read_text() == text((5, "mine 5\n"))
+
+
+def test_overlapping_hunks_keep_your_version(project, agent):
+    f = agent_edits_then_you_edit(project, agent, text((2, "agent 2\n"), (9, "agent 9, fixed by me\n")))
+    p, r = undo_last(project)
+    m = p.merges["notes.txt"]
+    assert (m.undone, m.kept) == (1, 1)
+    assert f.read_text() == text((9, "agent 9, fixed by me\n"))
+
+
+def test_a_file_where_every_agent_hunk_is_yours_too_stays_keep(project, agent):
+    f = agent_edits_then_you_edit(project, agent, text((2, "mine 2\n"), (9, "mine 9\n")))
+    p, r = undo_last(project)
+    assert p.merges == {} and "notes.txt" in p.conflicts
+    assert f.read_text() == text((2, "mine 2\n"), (9, "mine 9\n"))
+
+
+def test_force_puts_the_whole_file_back_instead_of_merging(project, agent):
+    f = agent_edits_then_you_edit(project, agent, text((2, "agent 2\n"), (5, "mine 5\n"), (9, "agent 9\n")))
+    p, r = undo_last(project, force=True)
+    assert r["restored"] == ["notes.txt"] and r["merged"] == []
+    assert f.read_text() == text()
+
+
+def test_redo_after_a_merge_brings_your_version_back(project, agent):
+    yours = text((2, "agent 2\n"), (5, "mine 5\n"), (9, "agent 9\n"))
+    f = agent_edits_then_you_edit(project, agent, yours)
+    store, turn = last_turn(project)
+    undo.apply(store, undo.plan(store, turn))
+    undo.apply(store, undo.plan(store, undo.turns(store)[-1]))  # redo
+    assert f.read_text() == yours
+
+
+def test_binary_files_are_never_merged(project, agent):
+    f = project / "data.bin"
+    f.write_bytes(b"\x00head\n" + b"".join(x.encode() for x in LINES))
+    agent.prompt("edit data")
+    agent.tool(lambda: f.write_bytes(b"\x00head\nagent\n" + b"".join(x.encode() for x in LINES[1:])))
+    agent.stop()
+    f.write_bytes(f.read_bytes() + b"mine\n")
+    p, r = undo_last(project)
+    assert p.merges == {} and "data.bin" in p.conflicts
+    assert f.read_bytes().endswith(b"mine\n")
+
+
+def test_a_file_the_agent_created_and_you_edited_is_kept_whole(project, agent):
+    f = project / "new.txt"
+    agent.prompt("create")
+    agent.tool(lambda: f.write_text(text()))
+    agent.stop()
+    f.write_text(text((5, "mine\n")))
+    p, r = undo_last(project)
+    assert p.merges == {} and "new.txt" in p.conflicts and f.exists()
