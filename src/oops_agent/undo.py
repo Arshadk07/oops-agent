@@ -120,6 +120,14 @@ def _windows(turn: Turn, all_records: list | None = None) -> list:
     return out
 
 
+def window_paths(turn: Turn, start_id: int):
+    """The files a tool call said it would change (edit tools only), or None for "any file"."""
+    for r in turn.records:
+        if r.get("id") == start_id:
+            return set(r["paths"]) if r.get("event") == "pre" and r.get("paths") else None
+    return None
+
+
 def steps(turn: Turn) -> list:
     """Each tool call of the turn as a turn of its own, numbered from 1 in the order the calls
     started (the order `oops diff` lists them). The planner and `apply` work on it unchanged, so
@@ -171,7 +179,10 @@ def details(store: Store, turn: Turn, all_records: list | None = None) -> dict:
         all_records = store.records()
     result, ended = {}, {}
     for a, b, ts, start_id, end_id in _windows(turn, all_records):
+        named = window_paths(turn, start_id)
         for path, old, new in _raw_diff(store, a, b):
+            if named is not None and path not in named:
+                continue  # an edit tool changes only the file it names; this change was someone else's
             ch = result.get(path)
             if ch is None:
                 result[path] = Change(old, new, ts)
@@ -367,11 +378,13 @@ def _unsafe_delete(store: Store, path: str, ch: Change, changed_ignores: set):
     if store.was_too_big(path):
         return "was too big to snapshot, so its earlier version wasn't saved"
     try:
-        made = os.lstat(store.root / path).st_ctime
+        st = os.lstat(store.root / path)
     except OSError:
         return None
-    if made < ch.since - 1:
+    if st.st_ctime < ch.since - 1:
         return "was here before this turn (hidden from snapshots then)"
+    if st.st_mtime < ch.since - 1:  # a move keeps the old modified time; a file the agent wrote has a new one
+        return "looks moved in from a file oops doesn't snapshot (ignored or secret), so deleting it could lose it"
     for ig in changed_ignores:
         folder = ig[: -len(".gitignore")]
         if path.startswith(folder):
@@ -434,7 +447,17 @@ def apply(store: Store, p: Plan, force: bool = False) -> dict:
         # read the old contents under the lock: maintain() briefly stops borrowing the project's
         # objects while it checks the store is self-contained, and does that under this lock
         blobs = _blobs(store, [sha for path, (mode, sha) in targets.items() if mode])
-        store.snapshot(dict(base, event="pre"))
+        pre = store.snapshot(dict(base, event="pre"))
+        # every file this undo deletes or overwrites must be in its own "pre" snapshot, or redo couldn't
+        # bring it back (too big, ignored or secret files are left out of snapshots). Holds with --force too.
+        saved = _tree_entries(store, pre["tree"], sorted({*targets, *merges}))
+        for path in sorted({*targets, *merges}):
+            now = current(root, path)
+            if now != ABSENT and now[0] != "040000" and (saved.get(path) or ("", ""))[1] != now[1]:
+                result["kept"][path] = ("not in the snapshot this undo takes first (too big, ignored or secret), "
+                                        "so redo couldn't bring it back")
+                targets.pop(path, None)
+                merges.pop(path, None)
         if not force:  # edited while you read the plan: what it showed for that file no longer holds
             for path in sorted({*targets, *merges}):
                 if path in p.expected and current(root, path) != p.expected[path]:
@@ -480,6 +503,20 @@ def apply(store: Store, p: Plan, force: bool = False) -> dict:
                 result["skipped"][path] = str(e)
         store.snapshot(dict(base, event="post"))
     return result
+
+
+def _tree_entries(store: Store, tree: str, paths: list) -> dict:
+    """{path: (mode, sha)} for the given paths in a snapshot tree; paths not in it are left out."""
+    if not paths:
+        return {}
+    r = git(["ls-tree", "-r", "-z", "--full-tree", tree, "--", *paths], env=store.env, check=False)
+    out = {}
+    for entry in r.stdout.decode("utf-8", "surrogateescape").split("\0"):
+        if entry:
+            meta, path = entry.split("\t", 1)
+            mode, _type, sha = meta.split()
+            out[path] = (mode, sha)
+    return out
 
 
 def _write(full: Path, mode: str, data: bytes) -> None:

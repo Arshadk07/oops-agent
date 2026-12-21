@@ -105,7 +105,7 @@ $ oops blame src/app.py
 - **Asking the agent to undo is another turn.** It rewrites the files again from memory, often misses what its shell commands changed, and spends tokens doing it. `oops` puts back the exact bytes, instantly, with no model involved.
 - **Git only knows what you committed.** Agents change files between your commits, many times per prompt. A `git checkout` throws away your own uncommitted edits along with the agent's.
 - **Native undo is partial.** Codex removed `/undo` ([#9203](https://github.com/openai/codex/issues/9203), 500+ 👍). Claude Code's `/rewind` (also `/undo`) doesn't track a file that only shell commands changed; its own docs list "Bash command changes not tracked" as a limitation ([checkpointing docs](https://code.claude.com/docs/en/checkpointing)).
-- **`oops` counts only what the agent did.** It compares the project just before and just after each of the agent's tool calls, so edits you make between the agent's tool calls are never counted as the agent's. An edit you make *while* a tool call is running (say, during a long test run) can't be told apart from the agent's; the plan shows it before anything is written, and `oops redo` brings it back.
+- **`oops` counts only what the agent did.** It compares the project just before and just after each of the agent's tool calls, so edits you make between the agent's tool calls are never counted as the agent's. During an edit tool call (Claude's Edit or Write, Gemini's write_file), only the file the tool names counts, so saving another file while the agent waits at a permission prompt is safe. During a shell command (say, a long test run), an edit you make can't be told apart from the agent's; the plan shows it before anything is written, and `oops redo` brings it back.
 
 ### How it compares
 
@@ -179,6 +179,7 @@ Be clear about this before you rely on it:
 - **Two agents at once in one project.** Each records its own tool calls, but while both are running a change made in one's tool call can land in the other's window. Undo still shows the plan first.
 - **The agent's lines in hunks you also edited.** Where your edit overlaps or sits right next to the agent's, that hunk stays as you left it. Use `--force` for the whole file, or fix those lines by hand.
 - **Binary or non-UTF-8 files you edited after the turn** are kept whole, not merged.
+- **Nested git repos and submodules** inside the project (a `vendor/` with its own `.git`): their contents aren't snapshotted.
 - Projects that aren't git repos (`git init` first), and folders that are your home directory.
 
 ## Safety

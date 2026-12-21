@@ -81,14 +81,14 @@ def _windows(all_turns: list) -> list:
     out = []
     for t in all_turns:
         for k, (_a, _b, ts, pre, end) in enumerate(undo._windows(t), 1):
-            out.append((pre, end, Origin(AGENT, ts, t.number, k, t.agent, t.prompt)))
+            out.append((pre, end, Origin(AGENT, ts, t.number, k, t.agent, t.prompt), undo.window_paths(t, pre)))
     return out
 
 
-def _origin(windows: list, a: dict, b: dict) -> Origin:
+def _origin(windows: list, a: dict, b: dict, path: str = "") -> Origin:
     """Who changed the file between snapshots a and b (consecutive in the log)? The agent if a tool
     call was running across that whole gap (the innermost one, when calls ran in parallel)."""
-    inside = [w for w in windows if w[0] <= a["id"] and b["id"] <= w[1]]
+    inside = [w for w in windows if w[0] <= a["id"] and b["id"] <= w[1] and (w[3] is None or path in w[3])]
     if inside:
         return max(inside, key=lambda w: w[0])[2]
     return Origin(YOU, b.get("ts", 0.0))
@@ -120,7 +120,7 @@ def blame(store: Store, path: str, working: bytes | None) -> list:
         if i and sha == prev_sha:
             continue
         new = blobs[sha].splitlines(keepends=True) if sha else []
-        origin = Origin(BEFORE) if i == 0 else _origin(windows, recs[i - 1], recs[i])
+        origin = Origin(BEFORE) if i == 0 else _origin(windows, recs[i - 1], recs[i], path)
         origins = _carry(lines, origins, new, origin)
         lines, prev_sha = new, sha
     if working is not None:

@@ -71,11 +71,12 @@ class Agent:
         self.turn_id = str(uuid.uuid4())
         return hook.handle("UserPromptSubmit", self.agent, self.payload(prompt=text))
 
-    def tool(self, action, name="shell"):
+    def tool(self, action, name="shell", tool_input=None):
         tid = str(uuid.uuid4())
-        hook.handle("PreToolUse", self.agent, self.payload(tool_name=name, tool_input={}, tool_use_id=tid))
+        tool_input = tool_input or {}
+        hook.handle("PreToolUse", self.agent, self.payload(tool_name=name, tool_input=tool_input, tool_use_id=tid))
         action()
-        hook.handle("PostToolUse", self.agent, self.payload(tool_name=name, tool_input={}, tool_use_id=tid,
+        hook.handle("PostToolUse", self.agent, self.payload(tool_name=name, tool_input=tool_input, tool_use_id=tid,
                                                             tool_response={}))
 
     def stop(self):

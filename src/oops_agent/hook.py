@@ -39,6 +39,10 @@ RESPONSES = {(CURSOR, "preToolUse"): {"permission": "ask"}, (CURSOR, "beforeSubm
 # Agents that name each turn; the others' turns are counted from the prompts in each session.
 NAMED_TURNS = (CODEX, CURSOR)
 PROMPT_CHARS = 100
+# Tools that change exactly the file their input names. During such a call, only that file counts as the
+# agent's change: anything else that changes then (you saving another file) stays yours.
+FILE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit", "write_file", "replace"}
+PATH_KEYS = ("file_path", "notebook_path", "absolute_path")
 MAINTAIN_EVERY_S = 86400
 
 
@@ -124,12 +128,36 @@ def handle(event_name: str, agent: str, payload: dict) -> dict | None:
             record["tool_use_id"] = str(payload.get("tool_use_id") or "")
             if payload.get("agent_id"):
                 record["subagent"] = str(payload["agent_id"])
+            if event == "pre":
+                paths = _tool_paths(root, payload)
+                if paths:
+                    record["paths"] = paths
         if event == "prompt":
             record["prompt"] = " ".join(str(payload.get("prompt") or "").split())[:PROMPT_CHARS]
         rec = store.snapshot(record)
     if _due_for_maintenance(store, event):
         _spawn(["maintain", "--cwd", str(root)])
     return rec
+
+
+def _tool_paths(root: Path, payload: dict):
+    """The project-relative file an edit tool says it will change, or None when it isn't one of those
+    tools or the path can't be placed inside the project (then every change in the call counts)."""
+    if payload.get("tool_name") not in FILE_TOOLS or not isinstance(payload.get("tool_input"), dict):
+        return None
+    raw = next((payload["tool_input"][k] for k in PATH_KEYS if isinstance(payload["tool_input"].get(k), str)), None)
+    if not raw:
+        return None
+    p = Path(raw)
+    if not p.is_absolute():
+        p = Path(payload.get("cwd") or root) / p
+    for base, target in ((root, Path(os.path.abspath(p))), (root.resolve(), p.resolve())):
+        try:
+            rel = target.relative_to(base).as_posix()
+        except ValueError:
+            continue
+        return [rel] if rel and rel != "." else None
+    return None
 
 
 def _can_seed(root: Path) -> bool:

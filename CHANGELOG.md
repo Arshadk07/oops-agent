@@ -10,6 +10,10 @@
 - Windows: restores no longer call `os.fchmod` (missing there before Python 3.13), and output that a Windows pipe can't encode is replaced instead of crashing. A Windows job (Python 3.12) runs the tests in CI.
 - Cursor, Gemini CLI and GitHub Copilot CLI: `oops setup` finds and connects them (`oops setup cursor|gemini|copilot`, `--remove`), from each agent's hook documentation. Cursor's own runs of `~/.claude/settings.json` hooks are recorded once.
 - `oops blame PATH`: for each line, the turn and step that last wrote it, or that you did, or that it predates oops (`--json` too).
+- During an edit tool call (Claude Code's Edit/Write/MultiEdit/NotebookEdit, Gemini CLI's write_file/replace), only the file the tool names is counted as the agent's change, so a file you save while the agent waits at a permission prompt stays yours. `oops blame` follows the same rule.
+- An undo never deletes or overwrites a file its own first snapshot couldn't save (too big, ignored or secret), even with `--force`, so `oops redo` can always bring back what it replaced.
+- A file the snapshots say the agent created, but whose modified time is older than the step, is kept: it was most likely moved in from an ignored or secret file.
+- More secrets are never copied: `.envrc`, `credentials*.json`, service-account keys, Terraform state and `*.tfvars`, `.kube/`.
 - Per-step undo: `oops diff N` numbers the turn's steps (tool calls that changed files, with tool and files); `oops undo N --step K` takes back one, with the same keep-what-changed-since rule, and `oops redo` brings it back.
 
 ## 0.1.2

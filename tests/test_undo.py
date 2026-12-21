@@ -57,6 +57,64 @@ def test_your_edits_between_tool_calls_are_not_counted_as_the_agents(project, ag
     assert (project / "src" / "utils" / "u0.py").exists()
 
 
+def test_a_file_you_save_during_an_edit_tool_call_is_not_the_agents(project, agent):
+    # Claude Code fires PreToolUse before its permission prompt: you may save other files while it waits
+    app = project / "src" / "app.py"
+
+    def edit_while_you_save():
+        (project / "README.md").write_text("# saved by me at the permission prompt\n")
+        (project / "notes.txt").write_text("a file I created meanwhile\n")
+        app.write_text("agent version\n")
+
+    agent.prompt("edit app")
+    agent.tool(edit_while_you_save, name="Edit", tool_input={"file_path": str(app)})
+    agent.stop()
+
+    store, turn = last_turn(project)
+    assert sorted(undo.changes(store, turn)) == ["src/app.py"]
+    undo.apply(store, undo.plan(store, turn))
+    assert app.read_text() == "import utils\n"
+    assert (project / "README.md").read_text() == "# saved by me at the permission prompt\n"
+    assert (project / "notes.txt").read_text() == "a file I created meanwhile\n"
+
+
+def test_force_never_removes_what_its_own_snapshot_could_not_save(project, agent, monkeypatch):
+    monkeypatch.setenv("OOPS_MAX_FILE_MB", "1")
+    from oops_agent import store as store_mod
+    monkeypatch.setattr(store_mod, "MAX_FILE_BYTES", 1024 * 1024)
+    agent.prompt("make out.txt")
+    agent.tool(lambda: (project / "out.txt").write_text("small\n"))
+    agent.stop()
+    (project / "out.txt").write_bytes(b"x" * (2 * 1024 * 1024))  # you grew it past the snapshot limit
+
+    store, turn = last_turn(project)
+    r = undo.apply(store, undo.plan(store, turn), force=True)
+    assert "out.txt" in r["kept"] and r["deleted"] == []
+    assert (project / "out.txt").stat().st_size == 2 * 1024 * 1024
+
+
+def test_a_created_file_with_an_old_modified_time_was_moved_in_and_is_kept(project, agent):
+    hidden = project / "local.json"  # pretend: a file oops doesn't snapshot
+    hidden.write_text('{"mine": true}\n')
+    old = os.stat(hidden).st_mtime - 3600
+    os.utime(hidden, (old, old))
+
+    def move():
+        os.rename(hidden, project / "data.json")
+
+    agent.prompt("tidy")
+    with open(project / ".git" / "info" / "exclude", "a") as f:
+        f.write("local.json\n")
+    agent.tool(move)
+    agent.stop()
+
+    store, turn = last_turn(project)
+    p = undo.plan(store, turn)
+    assert "data.json" in p.conflicts and "data.json" not in p.restore
+    undo.apply(store, p)
+    assert (project / "data.json").read_text() == '{"mine": true}\n'
+
+
 def test_a_file_you_edited_after_the_turn_is_kept_not_overwritten(project, agent):
     agent.prompt("edit app")
     agent.tool(lambda: (project / "src" / "app.py").write_text("agent version\n"))
