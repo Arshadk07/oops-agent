@@ -313,3 +313,63 @@ def test_a_file_edited_while_you_confirm_is_kept_and_reported(project, agent, mo
     assert cli.main([]) == 1
     assert "kept README.md (changed after the plan was shown; left as it is)" in capsys.readouterr().out
     assert (project / "README.md").read_text() == "typed meanwhile\n"
+
+
+# ------------------------------------------------------------------------------ /oops in the chat
+
+
+def test_slash_command_is_opt_in_and_remove_takes_it_out(homes):
+    _, claude = homes
+    command = claude / "commands" / "oops.md"
+    install.setup("claude")
+    assert not command.exists()
+    messages = install.setup("claude", slash_command=True)
+    text = command.read_text()
+    assert text.startswith("---\ndescription: ") and "\ndisable-model-invocation: true\n---\n" in text
+    assert "undo --dry-run $ARGUMENTS`" in text and "undo N -y`" in text
+    assert any("/oops" in m for m in messages) and install.command_installed()
+    install.setup("claude", slash_command=True)  # idempotent
+    install.setup("claude", remove=True)
+    assert not command.exists() and not install.command_installed()
+    assert not (claude / "settings.json").exists()  # oops had created it
+
+
+def test_slash_command_never_replaces_your_own_oops_command(homes):
+    _, claude = homes
+    command = claude / "commands" / "oops.md"
+    command.parent.mkdir()
+    command.write_text("my own /oops\n")
+    messages = install.setup("claude", slash_command=True)
+    assert command.read_text() == "my own /oops\n" and any("left it alone" in m for m in messages)
+    install.setup("claude", remove=True)
+    assert command.read_text() == "my own /oops\n"
+
+
+def test_slash_command_you_edited_is_removed_with_a_backup(homes):
+    _, claude = homes
+    command = claude / "commands" / "oops.md"
+    install.setup("claude", slash_command=True)
+    command.write_text(command.read_text() + "\nAlways answer in French.\n")
+    install.setup("claude", remove=True)
+    assert not command.exists()
+    assert "French" in next(command.parent.glob("oops.md.bak-oops-*")).read_text()
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="TOML validation needs tomllib")
+def test_codex_gets_no_slash_command(homes):
+    codex, _ = homes
+    messages = install.setup("codex", slash_command=True)
+    assert any("No /oops command for Codex" in m for m in messages)
+    assert not (codex / "prompts").exists()
+
+
+def test_setup_slash_command_from_the_cli(homes, monkeypatch, capsys):
+    monkeypatch.setattr(install.shutil, "which", lambda name: None)
+    codex, claude = homes
+    codex.rmdir()
+    assert cli.main(["setup", "--slash-command"]) == 0
+    assert (claude / "commands" / "oops.md").exists()
+    assert cli.main(["status"]) == 0
+    assert "/oops command installed" in capsys.readouterr().out
+    assert cli.main(["setup", "--remove"]) == 0
+    assert not (claude / "commands" / "oops.md").exists()

@@ -182,6 +182,8 @@ def cmd_status(args) -> int:
     hooks = install.installed()
     for agent in ("codex", "claude"):
         print("%-7s hooks %s" % (agent, c("installed", "32") if hooks[agent] else c("not installed", "33")))
+    if install.command_installed():
+        print("claude  /oops command installed")
     root = project_root(os.getcwd())
     if root is None:
         print("(run inside a git project to see its snapshots)")
@@ -220,18 +222,18 @@ def cmd_setup(args) -> int:
         for agent in agents:
             print(c(agent, "1"))
             try:
-                for m in install.setup(agent, remove=args.remove):
+                for m in install.setup(agent, remove=args.remove, slash_command=args.slash_command):
                     print("  " + m)
             except install.SetupError as e:
                 print("  oops: %s" % e, file=sys.stderr)
                 code = 1
         return code
-    if not args.write and not args.remove:
+    if not args.write and not args.remove and not args.slash_command:
         print(install.printed(args.agent))
         print("\n(or run `oops setup %s --write` to add these for you, with a backup)" % args.agent)
         return 0
     try:
-        for m in install.setup(args.agent, remove=args.remove):
+        for m in install.setup(args.agent, remove=args.remove, slash_command=args.slash_command):
             print(m)
     except install.SetupError as e:
         print("oops: %s" % e, file=sys.stderr)
@@ -299,7 +301,9 @@ def main(argv=None) -> int:
     p.add_argument("agent", nargs="?", choices=["codex", "claude"],
                    help="only this agent; without --write, print its hooks to add by hand")
     p.add_argument("--write", action="store_true", help="edit the agent's config (with a backup)")
-    p.add_argument("--remove", action="store_true", help="take oops's hooks out again")
+    p.add_argument("--remove", action="store_true", help="take oops's hooks (and /oops) out again")
+    p.add_argument("--slash-command", action="store_true",
+                   help="also add /oops to Claude Code, to undo from the chat (asks you before changing files)")
     p = sub.add_parser("snapshot", help="take a snapshot now")
     p.add_argument("--cwd", help=argparse.SUPPRESS)
     p.add_argument("--event", default="manual", help=argparse.SUPPRESS)

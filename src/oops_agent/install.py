@@ -23,6 +23,7 @@ TIMEOUTS = {"SessionStart": 30, "UserPromptSubmit": 15, "PreToolUse": 15, "PostT
 OURS = re.compile(r"""(-m\s+oops_agent|[\\/]oops(\.exe)?\\?["']?|^oops)\s+hook\s+(%s)\b""" % "|".join(HOOK_EVENTS))
 BLOCK_BEGIN = "# >>> oops hooks (managed by `oops setup codex --write`) >>>"
 BLOCK_END = "# <<< oops hooks <<<"
+COMMAND_MARK = "<!-- added by `oops setup --slash-command`; `oops setup --remove` deletes it -->"
 
 
 class SetupError(Exception):
@@ -320,6 +321,64 @@ def install_claude(messages: list) -> None:
         messages.append("New Claude Code sessions use it; restart any that are open.")
 
 
+# ---------------------------------------------------------------------------- /oops in Claude Code
+
+
+def claude_command_path() -> Path:
+    return claude_dir() / "commands" / "oops.md"
+
+
+def claude_command() -> str:
+    """A Claude Code custom command (~/.claude/commands/oops.md): /oops shows the plan in the chat
+    and undoes only after you say yes. The model never runs it on its own."""
+    parts = launcher()
+    oops = "oops" if shutil.which("oops") else " ".join(['"%s"' % parts[0]] + parts[1:])
+    return """---
+description: Undo the agent's last turn with oops (shows the plan, asks before changing anything)
+argument-hint: "[turn number]"
+disable-model-invocation: true
+---
+%s
+
+Take back an earlier turn's file changes with oops. Do not edit, restore or delete any files yourself for this.
+
+1. Run `%s undo --dry-run $ARGUMENTS` in the project folder and show me its output exactly as printed. It changes nothing.
+2. If it lists anything to put back, ask me whether to go ahead, then stop and wait for my answer.
+3. Only if I say yes: run `%s undo N -y`, where N is the turn number on the plan's first line ("Turn N · ..."), \
+and show me the output. If I say anything else, change nothing.
+
+If oops says there is nothing to undo, or can't be found, tell me and stop. `%s redo -y` takes an undo back.
+""" % (COMMAND_MARK, oops, oops, oops)
+
+
+def install_claude_command(messages: list) -> None:
+    path = claude_command_path()
+    existed = path.exists()
+    old = path.read_text(encoding="utf-8") if existed else ""
+    if existed and COMMAND_MARK not in old:
+        messages.append("%s exists and isn't from oops; left it alone (no /oops command added)." % _show(path))
+        return
+    new = claude_command()
+    if _write(path, old, new, messages):
+        _remember(path, old if existed else None, new)
+    messages.append("Type /oops in a Claude Code session to undo from the chat (start a new session first).")
+
+
+def remove_claude_command(messages: list) -> None:
+    path = claude_command_path()
+    if not path.exists() or _restore_exact(path, messages):
+        return
+    if COMMAND_MARK in path.read_text(encoding="utf-8", errors="replace"):  # ours, edited since
+        backup = _backup(path)
+        path.resolve().unlink()
+        messages.append("Removed %s (backup: %s)." % (_show(path), backup.name))
+
+
+def command_installed() -> bool:
+    path = claude_command_path()
+    return path.exists() and COMMAND_MARK in path.read_text(encoding="utf-8", errors="replace")
+
+
 def detect() -> list:
     """The agents this machine has: a config folder or the command on PATH."""
     found = []
@@ -388,9 +447,11 @@ def printed(agent: str) -> str:
                                      json.dumps({"hooks": claude_hooks()}, indent=2))
 
 
-def setup(agent: str, remove: bool = False) -> list:
+def setup(agent: str, remove: bool = False, slash_command: bool = False) -> list:
     messages: list = []
     if remove:
+        if agent == "claude":
+            remove_claude_command(messages)
         (remove_codex if agent == "codex" else remove_claude)(messages)
         return messages
     check_interpreter()
@@ -398,4 +459,9 @@ def setup(agent: str, remove: bool = False) -> list:
         raise SetupError("oops could not be started the way hooks would start it (%s). Install it with "
                          "`pipx install oops-agent` and run setup again." % " ".join(launcher()))
     (install_codex if agent == "codex" else install_claude)(messages)
+    if slash_command:
+        if agent == "claude":
+            install_claude_command(messages)
+        else:  # Codex has no user-defined slash commands any more (custom prompts were replaced)
+            messages.append("No /oops command for Codex: it has no custom slash commands. Run `oops` in a terminal.")
     return messages
