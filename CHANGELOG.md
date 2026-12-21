@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Cursor, Gemini CLI and GitHub Copilot CLI: `oops setup` finds and connects them (`oops setup cursor|gemini|copilot`, `--remove`), from each agent's hook documentation. Cursor's own runs of `~/.claude/settings.json` hooks are recorded once.
+- `oops blame PATH`: for each line, the turn and step that last wrote it, or that you did, or that it predates oops (`--json` too).
+- Per-step undo: `oops diff N` numbers the turn's steps (tool calls that changed files, with tool and files); `oops undo N --step K` takes back one, with the same keep-what-changed-since rule, and `oops redo` brings it back.
+
 ## 0.1.2
 
 - `oops setup` on its own finds Codex and Claude Code and connects both (`oops setup --remove` takes oops out of both).

@@ -2,7 +2,7 @@
 
 **Ctrl+Z for AI coding agents.** Your agent deleted a folder or rewrote the wrong files? Type `oops` and that turn is taken back, including what shell commands like `rm -rf` did. Your own uncommitted work is never touched.
 
-Works with **Codex CLI** and **Claude Code**. Local, free, no API key, no service to run.
+Works with **Codex CLI** and **Claude Code**, and through their documented hooks with **Cursor**, **Gemini CLI** and **GitHub Copilot CLI** ([agents](#agents)). Local, free, no API key, no service to run.
 
 ![oops restoring a folder an agent deleted](docs/demo.gif)
 
@@ -31,10 +31,10 @@ pipx install oops-agent        # or: uv tool install oops-agent
 **2. Connect it to your agents:**
 
 ```sh
-oops setup         # finds Codex and Claude Code and adds the hooks (your config is backed up first)
+oops setup         # finds your agents (Codex, Claude Code, Cursor, Gemini CLI, Copilot CLI) and adds the hooks; configs are backed up first
 ```
 
-**3. Start a new agent session** in a git project. Codex asks you once to approve the new hooks: approve the oops ones. Claude Code needs no approval.
+**3. Start a new agent session** in a git project. Codex asks you once to approve the new hooks: approve the oops ones. The other agents need no approval (Cursor reloads its hooks by itself).
 
 **4. Check it's on:**
 
@@ -67,12 +67,28 @@ Now open Codex or Claude Code in `try-oops` and ask it to *"delete app.py and cr
 |---|---|
 | `oops` | Undo the agent's last turn that changed files (asks first; `-y` to skip) |
 | `oops list` | Recent turns: when, which agent, how many files, the prompt |
-| `oops diff [N]` | What turn N changed |
-| `oops undo N` | Undo a specific turn; `--file PATH` for just one file or folder |
+| `oops diff [N]` | What turn N changed, with its steps (each tool call that changed files) numbered; `--step K` for one |
+| `oops undo N` | Undo a specific turn; `--file PATH` for just one file or folder; `--step K` for just one tool call |
+| `oops blame PATH` | For each line of a file: the turn and step that last wrote it, or `(you)`, or `(before oops)`; `--json` |
 | `oops redo` | Take back your last undo |
 | `oops status` | Hooks, snapshot store, speed |
 
-A **turn** is one prompt you sent and everything the agent did for it.
+A **turn** is one prompt you sent and everything the agent did for it. A **step** is one of its tool calls.
+
+```
+$ oops diff 41
+Turn 41 · claude · 3 min ago · "add logging and a helper"
+  step 1  Edit         src/app.py
+  step 3  Bash         src/utils/helper.py, tests/test_helper.py
+  (1 other tool call changed no files)
+$ oops undo 41 --step 3        # takes back only what step 3 did
+
+$ oops blame src/app.py
+                                   (before oops)               1) import os
+#41 s1    claude  2026-12-21 10:26 "add logging and a he…"     2) import logging
+                  2026-12-21 10:31 (you)                       3) # my note
+                                   (not snapshotted yet)       4) x = 1
+```
 
 ## Why not just ask the agent, or use git?
 
@@ -97,6 +113,8 @@ your prompt ─▶ snapshot ─▶ agent tool call ─▶ snapshot ─▶ ... �
 - Unchanged files are not re-read (git's stat cache), so a snapshot costs about the same as `git status`.
 - The first snapshot borrows your project's own index and objects, then copies what it needs in the background, so later `git gc` in your repo can't break an undo.
 - **Undo is surgical.** For each file the turn changed: if it still looks exactly as the agent left it, it is put back. If you or a later turn changed it since, it is kept and listed (`--force` overrides; `oops redo` brings your version back, because every undo is snapshotted too).
+- **Steps** are the turn's tool calls, numbered in the order they started. `--step K` runs the same planner on that one call's before/after snapshots, so a file a later step or you changed since is kept. Tool calls that ran in parallel overlap, so a step's window can include a parallel call's change.
+- **Blame** reads the file's version in every snapshot (one `git cat-file --batch-check`), the distinct versions (one `--batch`), and diffs each version against the one before in memory. A change between two consecutive snapshots that both sit inside one tool call is that turn and step's; any other change is yours. 300 turns with 600 changes to a 2,000-line file: 0.6 s, start-up included. It follows a path, not renames, and only as far back as the kept snapshots (7 days by default); an `oops undo` is named as the change that brought lines back.
 
 ## Speed
 
@@ -108,7 +126,21 @@ Measured with [`bench/speed.py`](bench/speed.py) on an M-series Mac, full hook c
 | 20,000 files | 116 ms | 0.3 s |
 | 50,000 files | 176 ms | 0.5 s |
 
-In Claude Code, read-only tools (Read, Grep, Glob, web) skip the snapshot entirely.
+In Claude Code, Cursor and Gemini CLI, read-only tools (read, search, web) skip the snapshot entirely.
+
+## Agents
+
+| Agent | Config `oops setup` edits | Hooks used | How a tool call's before/after pair up |
+|---|---|---|---|
+| Codex CLI | `~/.codex/config.toml` | SessionStart, UserPromptSubmit, Pre/PostToolUse, Stop | `tool_use_id`, turns by `turn_id` |
+| Claude Code | `~/.claude/settings.json` | same | `tool_use_id`, turns counted from prompts |
+| Cursor | `~/.cursor/hooks.json` | sessionStart, beforeSubmitPrompt, preToolUse, postToolUse(Failure), stop ([docs](https://docs.grok.com/build/agents-window/hooks)) | `tool_use_id`, turns by `generation_id` |
+| Gemini CLI | `~/.gemini/settings.json` | SessionStart, BeforeAgent, BeforeTool, AfterTool, AfterAgent ([docs](https://github.com/google-gemini/gemini-cli/blob/main/docs/hooks/reference.md)) | tool name + arguments (no id in the payload) |
+| Copilot CLI | `~/.copilot/hooks/oops.json` | sessionStart, userPromptSubmitted, preToolUse, postToolUse(Failure), agentStop ([docs](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-hooks-reference)) | tool name + arguments (no id in the payload) |
+
+- **Cursor** requires an answer from `preToolUse`; oops answers `{"permission": "ask"}`, which its docs say is accepted and not enforced for preToolUse, so oops neither blocks nor approves anything. Cursor also runs the hooks in `~/.claude/settings.json`; with oops's Cursor hooks in place those calls are not recorded twice. Tab completions have no before-hook, so they are not counted as the agent's.
+- **Copilot CLI** denies a tool call when a preToolUse command fails, so the oops line ends in `|| true`.
+- **Not supported:** Cline (its extension hooks give no id to pair a tool call's before and after, need a settings toggle, and the hook reference is no longer on its docs site), OpenCode and Amp (in-process plugins, not command hooks).
 
 ## What it can't undo
 
@@ -132,6 +164,7 @@ Be clear about this before you rely on it:
 ## Tested with
 
 - Codex CLI 0.160.1 and Claude Code 2.1.353 (live runs: the agent deleted a folder and rewrote a file; `oops` restored both while an uncommitted edit stayed intact)
+- Cursor, Gemini CLI and Copilot CLI: built from their hook documentation (December 2026) and tested by replaying the payloads it shows; no live runs yet
 - macOS (live runs) and Linux (CI), Python 3.10 to 3.13. Windows is untested.
 
 ## Uninstall
