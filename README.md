@@ -14,9 +14,10 @@ Turn 12 · codex · 2 min ago · "the helpers in src/utils are unused, delete th
   restore  src/app.py             (changed by the agent)
   restore  src/utils/helper_1.py  (deleted by the agent)
   restore  src/utils/helper_2.py  (deleted by the agent)
+  merge    src/config.py          (undid 2 agent hunks; kept 1 you also edited)
   keep     README.md              (changed since this turn; use --force to put it back anyway)
-Undo these 3 changes? [y/N] y
-✓ Done: 3 restored, 0 removed. Nothing else was touched.
+Undo these 4 changes? [y/N] y
+✓ Done: 3 restored, 1 merged, 0 removed. Nothing else was touched.
   Changed your mind? oops redo
 ```
 
@@ -51,6 +52,14 @@ oops               # shows what it will put back, then asks: press y
 oops redo          # changed your mind? brings the agent's version back
 ```
 
+**Undo from the chat** (Claude Code, optional):
+
+```sh
+oops setup --slash-command   # adds /oops to Claude Code (~/.claude/commands/oops.md)
+```
+
+Type `/oops` in a new session: the agent shows the plan (`oops undo --dry-run`) and only runs the undo after you say yes. Codex has no custom slash commands, so there it's `oops` in a terminal.
+
 **Try it safely first** (one minute, in a throwaway repo):
 
 ```sh
@@ -69,6 +78,7 @@ Now open Codex or Claude Code in `try-oops` and ask it to *"delete app.py and cr
 | `oops list` | Recent turns: when, which agent, how many files, the prompt |
 | `oops diff [N]` | What turn N changed |
 | `oops undo N` | Undo a specific turn; `--file PATH` for just one file or folder |
+| `oops --dry-run` | Show what would be put back, change nothing |
 | `oops redo` | Take back your last undo |
 | `oops status` | Hooks, snapshot store, speed |
 
@@ -96,7 +106,9 @@ your prompt ─▶ snapshot ─▶ agent tool call ─▶ snapshot ─▶ ... �
 - Each hook runs `git add -A` and `git write-tree` into a **separate git database** under `~/.local/state/oops-agent/` (folder permissions 0700). Your project's `.git`, index, branches and stash are never written.
 - Unchanged files are not re-read (git's stat cache), so a snapshot costs about the same as `git status`.
 - The first snapshot borrows your project's own index and objects, then copies what it needs in the background, so later `git gc` in your repo can't break an undo.
-- **Undo is surgical.** For each file the turn changed: if it still looks exactly as the agent left it, it is put back. If you or a later turn changed it since, it is kept and listed (`--force` overrides; `oops redo` brings your version back, because every undo is snapshotted too).
+- **Undo is surgical.** For each file the turn changed: if it still looks exactly as the agent left it, it is put back. If you or a later turn edited a text file since, it is merged line by line (`git merge-file`): hunks only the agent touched are taken back, and where your edits overlap or touch the agent's, your version stays. The plan lists these as `merge`. A file where every agent hunk is one you also edited, a binary file, or anything that can't be merged cleanly is kept whole and listed. `--force` puts whole files back instead; `oops redo` brings your version back, because every undo is snapshotted too.
+- **Nothing changes under you.** Each file is checked again just before it is written: if it changed while you were reading the plan, it's left as it is and reported.
+- An undo run inside an agent's tool call (`/oops`, or `oops` in a terminal during a long command) is recorded as the undo, not as the agent's change.
 
 ## Speed
 
@@ -119,6 +131,8 @@ Be clear about this before you rely on it:
 - **Secrets**, on purpose: `.env*`, `*.pem`, `*.key`, SSH keys and similar are never copied, even if your repo tracks them.
 - **Files over 5 MB** (change with `OOPS_MAX_FILE_MB`).
 - **The conversation.** `oops` restores files, not the agent's chat history.
+- **The agent's lines in hunks you also edited.** Where your edit overlaps or sits right next to the agent's, that hunk stays as you left it. Use `--force` for the whole file, or fix those lines by hand.
+- **Binary or non-UTF-8 files you edited after the turn** are kept whole, not merged.
 - Projects that aren't git repos (`git init` first), and folders that are your home directory.
 
 ## Safety
@@ -132,12 +146,12 @@ Be clear about this before you rely on it:
 ## Tested with
 
 - Codex CLI 0.160.1 and Claude Code 2.1.353 (live runs: the agent deleted a folder and rewrote a file; `oops` restored both while an uncommitted edit stayed intact)
-- macOS (live runs) and Linux (CI), Python 3.10 to 3.13. Windows is untested.
+- macOS (live runs) and Linux (CI), Python 3.10 to 3.13. Windows: the test suite runs in CI (Python 3.12) from 0.2.0; no live runs yet.
 
 ## Uninstall
 
 ```sh
-oops setup --remove            # from every agent (or: oops setup claude --remove)
+oops setup --remove            # hooks and /oops, from every agent (or: oops setup claude --remove)
 pipx uninstall oops-agent       # or: uv tool uninstall oops-agent
 rm -rf ~/.local/state/oops-agent
 ```

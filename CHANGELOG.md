@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0
+
+- Line-level undo for text files you edited after the turn: hunks only the agent touched are taken back, and where your edits overlap or touch the agent's, your version stays. The plan lists such files as `merge  path  (undid N agent hunks; kept M you also edited)`. A file where every agent hunk overlaps yours, binary and non-UTF-8 files stay `keep` as before. `--force` still puts the whole file back.
+- Each file is checked again just before it is written: if it changed after the plan was shown (while you read it or answered the prompt), it's left alone and reported as kept. `--force` overwrites as before.
+- `oops undo --dry-run` (also `oops --dry-run`): print the plan, change nothing, exit 0.
+- `oops setup --slash-command` adds `/oops` to Claude Code (`~/.claude/commands/oops.md`): the agent shows the plan and runs the undo only after you confirm in the chat. `oops setup --remove` takes it out. Not available for Codex, which has no custom slash commands.
+- An undo that runs inside an agent's tool call (`/oops`, or `oops` in a terminal during a long command) no longer counts as that turn's change, so `oops` afterwards doesn't take it back like a redo.
+- Windows: restores no longer call `os.fchmod` (missing there before Python 3.13), and output that a Windows pipe can't encode is replaced instead of crashing. A Windows job (Python 3.12) runs the tests in CI.
+
 ## 0.1.2
 
 - `oops setup` on its own finds Codex and Claude Code and connects both (`oops setup --remove` takes oops out of both).
