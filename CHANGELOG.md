@@ -17,6 +17,7 @@
 - Faster hooks: about 41 ms per hook on 2,000 files (was about 105), 188 ms on 100,000 (was about 240). Hooks skip the CLI's imports, snapshots point at trees (no commit object), refs are written directly, and on macOS git is called without the xcrun shim.
 - Snapshot cleanup drops expired refs in one git call (was one call per ref, which could hold the store lock long enough for a hook to skip its snapshot), and undo plans merges in parallel.
 - Per-step undo: `oops diff N` numbers the turn's steps (tool calls that changed files, with tool and files); `oops undo N --step K` takes back one, with the same keep-what-changed-since rule, and `oops redo` brings it back.
+- Undo benchmark (`bench/undo`): 40 scripted scenarios run against `oops` and three plain-git baselines, with every result in `bench/undo/RESULTS.md`, including the 11 where `oops` is partial or loses a file. CI fails when a scenario gets worse.
 
 ## 0.1.2
 

@@ -23,3 +23,5 @@ Tests never touch your real agent configs or snapshot store: `tests/conftest.py`
 - Hooks must never break the agent: a hook that fails exits 0 and logs, it doesn't raise.
 - No runtime dependencies beyond Python and git.
 - Adding an agent: link its official hook documentation in `hook.py`, and add tests that replay the payloads the docs show.
+
+**Undo benchmark.** `python bench/undo/run.py` plays 40 hard undo scenarios against oops; CI fails if one gets worse than `bench/undo/expected/oops.json`. To add a scenario, or an adapter for another undo tool, see [bench/undo/README.md](bench/undo/README.md). Results for other tools are only published from an adapter that anyone can run.
