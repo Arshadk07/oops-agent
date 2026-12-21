@@ -1,0 +1,165 @@
+{
+ "tool": "oops",
+ "scenarios": {
+  "del-folder": {
+   "result": "PASS",
+   "redo": "ok"
+  },
+  "del-git-reset": {
+   "result": "PASS",
+   "redo": "ok"
+  },
+  "del-recreate": {
+   "result": "PASS",
+   "redo": "ok"
+  },
+  "edit-file": {
+   "result": "PASS",
+   "redo": "ok"
+  },
+  "create-files": {
+   "result": "PASS",
+   "redo": "ok"
+  },
+  "create-overwrite": {
+   "result": "PASS",
+   "redo": "ok"
+  },
+  "move-folder": {
+   "result": "PARTIAL",
+   "redo": "ok"
+  },
+  "move-file-to-folder": {
+   "result": "PASS",
+   "redo": "ok"
+  },
+  "user-between-other-file": {
+   "result": "PASS",
+   "redo": "ok"
+  },
+  "user-between-same-file": {
+   "result": "PASS",
+   "redo": "ok"
+  },
+  "user-between-agent-returns": {
+   "result": "PARTIAL",
+   "redo": "ok"
+  },
+  "user-after-other-lines": {
+   "result": "PASS",
+   "redo": "ok"
+  },
+  "user-after-same-lines": {
+   "result": "PASS",
+   "redo": "ok"
+  },
+  "user-after-new-file": {
+   "result": "PASS",
+   "redo": "ok"
+  },
+  "user-during-edit-other-file": {
+   "result": "PASS",
+   "redo": "ok"
+  },
+  "user-during-edit-same-file": {
+   "result": "LOST-RECOVERABLE",
+   "redo": "ok"
+  },
+  "user-during-shell": {
+   "result": "LOST-RECOVERABLE",
+   "redo": "ok"
+  },
+  "user-dirty-before": {
+   "result": "PASS",
+   "redo": "ok"
+  },
+  "ignored-deleted": {
+   "result": "LOST-PERMANENT",
+   "redo": "ok"
+  },
+  "secret-overwritten": {
+   "result": "LOST-RECOVERABLE",
+   "redo": "ok"
+  },
+  "ignored-moved-out": {
+   "result": "PARTIAL",
+   "redo": "ok"
+  },
+  "ignored-unignored": {
+   "result": "PASS",
+   "redo": "ok"
+  },
+  "big-truncated": {
+   "result": "LOST-PERMANENT",
+   "redo": "ok"
+  },
+  "big-created": {
+   "result": "PARTIAL",
+   "redo": "ok"
+  },
+  "binary-overwritten": {
+   "result": "PASS",
+   "redo": "ok"
+  },
+  "symlinks": {
+   "result": "PASS",
+   "redo": "ok"
+  },
+  "exec-bit": {
+   "result": "PASS",
+   "redo": "ok"
+  },
+  "text-crlf": {
+   "result": "PASS",
+   "redo": "ok"
+  },
+  "text-unicode-no-newline": {
+   "result": "PASS",
+   "redo": "ok"
+  },
+  "text-latin1": {
+   "result": "PARTIAL",
+   "redo": "ok"
+  },
+  "parallel-calls": {
+   "result": "PASS",
+   "redo": "ok"
+  },
+  "sessions-other-files": {
+   "result": "PASS",
+   "redo": "ok"
+  },
+  "sessions-same-file": {
+   "result": "PASS",
+   "redo": "ok"
+  },
+  "nested-repo-deleted": {
+   "result": "LOST-PERMANENT",
+   "redo": "ok"
+  },
+  "repo-no-commits": {
+   "result": "PASS",
+   "redo": "ok"
+  },
+  "repo-detached-head": {
+   "result": "PASS",
+   "redo": "ok"
+  },
+  "repo-mid-rebase": {
+   "result": "PASS",
+   "redo": "ok"
+  },
+  "repo-staged": {
+   "result": "PASS",
+   "redo": "ok"
+  },
+  "step-one-of-three": {
+   "result": "PASS",
+   "redo": "ok"
+  },
+  "step-same-file": {
+   "result": "PASS",
+   "redo": "ok"
+  }
+ }
+}
