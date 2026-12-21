@@ -210,12 +210,12 @@ def test_the_saved_config_copies_are_private(tmp_path, monkeypatch):
 def test_status_sees_hooks_that_start_the_installed_script(homes, monkeypatch, script):
     # pipx and uv installs start oops through its script, which the configs store with escaped quotes
     monkeypatch.setattr(install, "launcher", lambda: [script])
-    assert install.installed() == {"codex": False, "claude": False}
+    assert not any(install.installed().values())
     install.setup("claude")
     assert install.installed()["claude"]
     if sys.version_info >= (3, 11):
         install.setup("codex")
-        assert install.installed() == {"codex": True, "claude": True}
+        assert install.installed()["codex"] and install.installed()["claude"]
         install.setup("codex")  # setting up again replaces its own block, it doesn't refuse or duplicate
         codex, _ = homes
         assert (codex / "config.toml").read_text().count(install.BLOCK_BEGIN) == 1
@@ -244,7 +244,7 @@ def test_setup_with_no_agent_and_none_installed_says_so(tmp_path, monkeypatch, c
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "no-claude"))
     monkeypatch.setattr(install.shutil, "which", lambda name: None)
     assert main(["setup"]) == 1
-    assert "found neither Codex nor Claude Code" in capsys.readouterr().err
+    assert "found no supported agent" in capsys.readouterr().err
 
 
 def test_nothing_recorded_yet_says_start_a_session_once_hooks_are_in(project, monkeypatch, capsys):

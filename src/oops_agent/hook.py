@@ -1,8 +1,13 @@
 """What runs inside the agent: one snapshot per hook event, never in the agent's way.
 
 A hook that fails or blocks would break the agent, so every path here ends in exit code 0 with
-nothing on stdout. Problems go to stderr and to the store's errors.log.
+nothing on stdout (except where an agent requires an answer: see RESPONSES). Problems go to stderr
+and to the store's errors.log.
+
+Codex and Claude Code send what this module was written for. Cursor, Gemini CLI and Copilot CLI
+name their events and fields differently; adapt() turns their payloads into the same shape.
 """
+import hashlib
 import json
 import os
 import subprocess
@@ -13,8 +18,26 @@ from pathlib import Path
 from .store import Store, StoreError, project_root
 
 CLAUDE, CODEX = "claude", "codex"
+CURSOR, GEMINI, COPILOT = "cursor", "gemini", "copilot"
+AGENTS = (CODEX, CLAUDE, CURSOR, GEMINI, COPILOT)
 EVENTS = {"SessionStart": "start", "UserPromptSubmit": "prompt", "PreToolUse": "pre",
           "PostToolUse": "post", "Stop": "stop"}
+# Each agent's own event names (https://docs.grok.com/build/agents-window/hooks, formerly
+# cursor.com/docs/agent/hooks; geminicli docs/hooks/reference.md; docs.github.com Copilot CLI hooks reference).
+NATIVE_EVENTS = {
+    CURSOR: {"sessionStart": "start", "beforeSubmitPrompt": "prompt", "preToolUse": "pre",
+             "postToolUse": "post", "postToolUseFailure": "post", "stop": "stop"},
+    GEMINI: {"SessionStart": "start", "BeforeAgent": "prompt", "BeforeTool": "pre", "AfterTool": "post",
+             "AfterAgent": "stop"},
+    COPILOT: {"sessionStart": "start", "userPromptSubmitted": "prompt", "preToolUse": "pre",
+              "postToolUse": "post", "postToolUseFailure": "post", "agentStop": "stop"},
+}
+# What an agent needs on stdout to carry on as if no hook were there. Cursor blocks the tool call
+# when preToolUse's answer isn't JSON matching its schema; "ask" is valid there and, per its docs,
+# not enforced for preToolUse, so it neither blocks nor approves anything ("allow" might approve).
+RESPONSES = {(CURSOR, "preToolUse"): {"permission": "ask"}, (CURSOR, "beforeSubmitPrompt"): {"continue": True}}
+# Agents that name each turn; the others' turns are counted from the prompts in each session.
+NAMED_TURNS = (CODEX, CURSOR)
 PROMPT_CHARS = 100
 MAINTAIN_EVERY_S = 86400
 
@@ -29,7 +52,7 @@ def read_payload(stream) -> dict:
 
 def _turn_key(store: Store, agent: str, session: str, event: str, payload: dict) -> str:
     """Codex names its turns. Claude Code doesn't, so count the prompts in each session."""
-    if agent == CODEX and payload.get("turn_id"):
+    if agent in NAMED_TURNS and payload.get("turn_id"):
         return str(payload["turn_id"])
     store.state_dir.mkdir(parents=True, exist_ok=True)
     path = store.state_dir / ("%s-%s.json" % (agent, "".join(c for c in session if c.isalnum() or c in "-_")[:80]))
@@ -45,9 +68,39 @@ def _turn_key(store: Store, agent: str, session: str, event: str, payload: dict)
     return "%s#%d" % (session, count)
 
 
+def adapt(event_name: str, agent: str, payload: dict):
+    """(event, agent, payload) in the Codex/Claude shape, or (None, ...) when there is nothing to do."""
+    if agent == CLAUDE and "cursor_version" in payload:
+        # Cursor also runs the hooks in ~/.claude/settings.json (its "third-party hooks", on by
+        # default). With oops's own Cursor hooks in place those record the turn: don't record it twice.
+        from .install import installed_for
+        if installed_for(CURSOR):
+            return None, agent, payload
+        agent = CURSOR
+    if agent == CURSOR:
+        roots = payload.get("workspace_roots") or []
+        payload = dict(payload, session_id=payload.get("session_id") or payload.get("conversation_id"),
+                       turn_id=payload.get("generation_id"),
+                       cwd=(roots[0] if roots else None) or payload.get("cwd") or os.environ.get("CURSOR_PROJECT_DIR"))
+    elif agent == COPILOT:
+        payload = dict(payload, session_id=payload.get("sessionId"), tool_name=payload.get("toolName"),
+                       tool_input=payload.get("toolArgs"), agent_id=payload.get("agentId"))
+    if agent in (GEMINI, COPILOT) and payload.get("tool_name") and not payload.get("tool_use_id"):
+        payload = dict(payload, tool_use_id=_call_id(payload))
+    return NATIVE_EVENTS.get(agent, {}).get(event_name) or EVENTS.get(event_name), agent, payload
+
+
+def _call_id(payload: dict) -> str:
+    """Gemini CLI and Copilot CLI give no id to pair a tool call's before and after hooks, but both
+    send the tool's name and arguments to each, so those make the id. Two calls with the same
+    arguments pair in order, which _windows() does for equal ids already."""
+    args = json.dumps(payload.get("tool_input"), sort_keys=True, default=str)
+    return "args-" + hashlib.sha256(("%s\0%s" % (payload["tool_name"], args)).encode()).hexdigest()[:20]
+
+
 def handle(event_name: str, agent: str, payload: dict) -> dict | None:
     """Take the snapshot for one hook event. Returns the log record, or None when skipped."""
-    event = EVENTS.get(event_name)
+    event, agent, payload = adapt(event_name, agent, payload)
     if not event:
         return None
     if payload.get("review_only") or payload.get("tool_target_is_remote"):
@@ -128,6 +181,9 @@ def run(event_name: str, agent: str, stream=None) -> int:
         _warn(payload, "oops: snapshot skipped (%s)" % e)
     except Exception as e:  # never break the agent
         _warn(payload, "oops: unexpected error, snapshot skipped (%s: %s)" % (type(e).__name__, e))
+    finally:
+        if (agent, event_name) in RESPONSES:
+            print(json.dumps(RESPONSES[(agent, event_name)]))
     return 0
 
 

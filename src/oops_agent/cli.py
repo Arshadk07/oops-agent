@@ -233,7 +233,7 @@ def blame_tag(o: blame.Origin) -> str:
 
 def cmd_status(args) -> int:
     hooks = install.installed()
-    for agent in ("codex", "claude"):
+    for agent in hook.AGENTS:
         print("%-7s hooks %s" % (agent, c("installed", "32") if hooks[agent] else c("not installed", "33")))
     root = project_root(os.getcwd())
     if root is None:
@@ -266,8 +266,8 @@ def cmd_setup(args) -> int:
     if args.agent is None:  # `oops setup`: every agent found on this machine, written with a backup
         agents = install.detect()
         if not agents:
-            print("oops: found neither Codex nor Claude Code. Install one, or name it: "
-                  "`oops setup codex --write`.", file=sys.stderr)
+            print("oops: found no supported agent (Codex, Claude Code, Cursor, Gemini CLI, Copilot CLI). "
+                  "Install one, or name it: `oops setup codex --write`.", file=sys.stderr)
             return 1
         code = 0
         for agent in agents:
@@ -352,7 +352,7 @@ def main(argv=None) -> int:
     p.add_argument("--json", action="store_true", help="machine-readable output")
     sub.add_parser("status", help="hooks, snapshot store and speed")
     p = sub.add_parser("setup", help="connect oops to your agents (all it finds, or the one named)")
-    p.add_argument("agent", nargs="?", choices=["codex", "claude"],
+    p.add_argument("agent", nargs="?", choices=hook.AGENTS,
                    help="only this agent; without --write, print its hooks to add by hand")
     p.add_argument("--write", action="store_true", help="edit the agent's config (with a backup)")
     p.add_argument("--remove", action="store_true", help="take oops's hooks out again")
@@ -365,7 +365,7 @@ def main(argv=None) -> int:
     p.add_argument("--cwd", help=argparse.SUPPRESS)
     p = sub.add_parser("hook", help=argparse.SUPPRESS)
     p.add_argument("event")
-    p.add_argument("--agent", choices=["codex", "claude"], required=True)
+    p.add_argument("--agent", choices=hook.AGENTS, required=True)
 
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or (argv[0].startswith("-") and argv[0] not in ("-h", "--help", "--version")) or argv[0].isdigit():
