@@ -14,6 +14,8 @@
 - An undo never deletes or overwrites a file its own first snapshot couldn't save (too big, ignored or secret), even with `--force`, so `oops redo` can always bring back what it replaced.
 - A file the snapshots say the agent created, but whose modified time is older than the step, is kept: it was most likely moved in from an ignored or secret file.
 - More secrets are never copied: `.envrc`, `credentials*.json`, service-account keys, Terraform state and `*.tfvars`, `.kube/`.
+- Faster hooks: about 41 ms per hook on 2,000 files (was about 105), 188 ms on 100,000 (was about 240). Hooks skip the CLI's imports, snapshots point at trees (no commit object), refs are written directly, and on macOS git is called without the xcrun shim.
+- Snapshot cleanup drops expired refs in one git call (was one call per ref, which could hold the store lock long enough for a hook to skip its snapshot), and undo plans merges in parallel.
 - Per-step undo: `oops diff N` numbers the turn's steps (tool calls that changed files, with tool and files); `oops undo N --step K` takes back one, with the same keep-what-changed-since rule, and `oops redo` brings it back.
 
 ## 0.1.2

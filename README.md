@@ -143,13 +143,16 @@ your prompt ─▶ snapshot ─▶ agent tool call ─▶ snapshot ─▶ ... �
 
 ## Speed
 
-Measured with [`bench/speed.py`](bench/speed.py) on an M-series Mac, full hook call including Python start-up:
+Measured with [`bench/speed.py`](bench/speed.py) on an M-series Mac, whole hook process including Python start-up. A tool call runs two hooks, one before and one after:
 
-| Project size | Per tool call (median) | First snapshot |
-|---|---|---|
-| 2,000 files | 85 ms | 0.2 s |
-| 20,000 files | 116 ms | 0.3 s |
-| 50,000 files | 176 ms | 0.5 s |
+| Project size | Per hook (median) | Per tool call | First snapshot |
+|---|---|---|---|
+| 2,000 files | 41 ms | about 80 ms | 0.15 s |
+| 10,000 files | 58 ms | about 120 ms | 0.2 s |
+| 50,000 files | 121 ms | about 240 ms | 0.6 s |
+| 100,000 files | 188 ms | about 380 ms | 1.0 s |
+
+Without borrowing the project's git objects, the first snapshot of a 50,000-file project takes about 19 s; with it, 0.6 s. Store size stays small: 500 turns on a 10,000-file project take about 6 MB after cleanup.
 
 In Claude Code, Cursor and Gemini CLI, read-only tools (read, search, web) skip the snapshot entirely.
 

@@ -48,25 +48,47 @@ def home() -> Path:
     return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "oops-agent"
 
 
+def _git_exe() -> str:
+    """/usr/bin/git on macOS is an xcrun shim that costs ~4 ms per call; call the real binary."""
+    if sys.platform == "darwin" and shutil.which("git") == "/usr/bin/git":
+        try:
+            dev = os.environ.get("DEVELOPER_DIR") or os.readlink("/var/db/xcode_select_link")
+            real = os.path.join(dev, "usr", "bin", "git")
+            if os.access(real, os.X_OK):
+                return real
+        except OSError:
+            pass
+    return "git"
+
+
+GIT = _git_exe()
+
+
 def git(args, env=None, cwd=None, input=None, check=True) -> subprocess.CompletedProcess:
     full = dict(os.environ)
     for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
               "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CEILING_DIRECTORIES"):
         full.pop(k, None)  # a hook inherits the agent's environment: start clean
     full.update(env or {})
-    r = subprocess.run(["git", *args], env=full, cwd=cwd, input=input, capture_output=True)
+    r = subprocess.run([GIT, *args], env=full, cwd=cwd, input=input, capture_output=True)
     if check and r.returncode != 0:
         raise StoreError("git %s failed: %s" % (args[0], r.stderr.decode(errors="replace").strip()))
     return r
 
 
+_EXCLUDE: dict = {}  # root -> the project's info/exclude, learnt by the same rev-parse
+
+
 def project_root(cwd: str) -> Path | None:
     """The git work tree containing cwd. Only git projects are snapshotted: a folder like ~ could
     hold anything, and copying it is never what someone wants."""
-    r = git(["rev-parse", "--show-toplevel"], cwd=cwd, check=False)
+    r = git(["rev-parse", "--show-toplevel", "--path-format=absolute", "--git-path", "info/exclude"],
+            cwd=cwd, check=False)
     if r.returncode != 0:
         return None
-    root = Path(r.stdout.decode().strip()).resolve()
+    top, _, exclude = r.stdout.decode().strip().partition("\n")
+    root = Path(top).resolve()
+    _EXCLUDE[root] = Path(exclude)
     if root == Path.home().resolve() or root.parent == root:
         return None
     return root
@@ -102,7 +124,7 @@ class Store:
         git(["init", "-q", "--bare", str(self.gitdir)])
         for k, v in (("core.autocrlf", "false"), ("core.safecrlf", "false"), ("core.fileMode", "true"),
                      ("core.symlinks", "true"), ("core.untrackedCache", "true"), ("gc.auto", "0"),
-                     ("core.bigFileThreshold", "1m"), ("advice.addEmbeddedRepo", "false")):
+                     ("core.bigFileThreshold", "1m"), ("index.skipHash", "true"), ("advice.addEmbeddedRepo", "false")):
             git(["config", k, v], env={"GIT_DIR": str(self.gitdir)})
         info = self.gitdir / "info"
         info.mkdir(exist_ok=True)
@@ -131,6 +153,8 @@ class Store:
 
     def _project_exclude(self) -> Path | None:
         """The project's info/exclude. In a linked worktree it lives in the main repo's git folder."""
+        if self.root in _EXCLUDE:
+            return _EXCLUDE[self.root]
         r = git(["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"], cwd=self.root, check=False)
         return Path(r.stdout.decode().strip()) if r.returncode == 0 else None
 
@@ -194,17 +218,24 @@ class Store:
         git(["add", "-A", "--ignore-errors", "."], env=self.env, cwd=self.root, check=False)
         self._drop_unwanted()
         tree = git(["write-tree"], env=self.env).stdout.decode().strip()
-        last = self.last()
-        if last and last.get("tree") == tree:
-            commit = last["commit"]
-        else:  # no parent: each snapshot is kept alive by its own ref, so dropping the ref frees it
-            commit = git(["commit-tree", tree, "-m", record.get("event", "snapshot")], env=self.env).stdout.decode().strip()
-        rec = dict(record, id=self._next_id(), ts=time.time(), tree=tree, commit=commit,
+        # the ref points at the tree itself: diff-tree, cat-file and rev-list take a tree as well as a
+        # commit, and dropping the ref still frees it. "commit" stays in the record for old readers.
+        rec = dict(record, id=self._next_id(), ts=time.time(), tree=tree, commit=tree,
                    ms=round((time.monotonic() - start) * 1000))
-        git(["update-ref", "refs/oops/%d" % rec["id"], commit], env=self.env)
+        self._set_ref(rec["id"], tree)
         with open(self.log_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
         return rec
+
+    def _set_ref(self, n: int, sha: str) -> None:
+        refs = self.gitdir / "refs" / "oops"
+        if (self.gitdir / "reftable").exists():  # not the files backend: let git write it
+            git(["update-ref", "refs/oops/%d" % n, sha], env=self.env)
+            return
+        refs.mkdir(parents=True, exist_ok=True)
+        tmp = refs / ("%d.lock" % n)
+        tmp.write_text(sha + "\n")
+        os.replace(tmp, refs / str(n))
 
     def _clear_stale_git_lock(self) -> None:
         """A snapshot killed half-way (the agent's hook timeout) leaves git's index.lock behind, and
@@ -368,9 +399,8 @@ class Store:
         if len(keep) == len(recs):
             return 0
         kept_ids = {r["id"] for r in keep}
-        for r in recs:
-            if r["id"] not in kept_ids:
-                git(["update-ref", "-d", "refs/oops/%d" % r["id"]], env={"GIT_DIR": str(self.gitdir)}, check=False)
+        gone = "".join("delete refs/oops/%d\n" % r["id"] for r in recs if r["id"] not in kept_ids)
+        git(["update-ref", "--stdin"], env={"GIT_DIR": str(self.gitdir)}, input=gone.encode(), check=False)
         tmp = self.log_path.with_suffix(".tmp")
         tmp.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in keep), encoding="utf-8")
         os.replace(tmp, self.log_path)

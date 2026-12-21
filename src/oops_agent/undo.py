@@ -16,6 +16,7 @@ import stat
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -284,13 +285,24 @@ def _plan(store: Store, turn: Turn, only: list | None = None) -> Plan:
     all_details = details(store, turn)
     changed_ignores = {path for path, ch in all_details.items()
                        if (path == ".gitignore" or path.endswith("/.gitignore")) and _unignores(store, ch)}
+    nows, premerged, todo = {}, {}, []
+    # merges are independent git calls: run them side by side
+    for path, ch in all_details.items():
+        if only and not any(path == o or path.startswith(o.rstrip("/") + "/") for o in only):
+            continue
+        nows[path] = now = current(store.root, path)
+        if not ch.interleaved and now not in (ch.before, ch.after, ABSENT):
+            todo.append((path, ch, now))
+    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as ex:
+        for (path, _c, _n), m in zip(todo, ex.map(lambda a: _merge(store, *a), todo), strict=True):
+            premerged[path] = m
     for path, ch in sorted(all_details.items()):
         if only and not any(path == o or path.startswith(o.rstrip("/") + "/") for o in only):
             continue
         if ch.after[0] == "160000" or ch.before[0] == "160000":
             continue  # submodules are not ours to change
         p.force_targets[path] = ch.before
-        now = current(store.root, path)
+        now = nows[path] if path in nows else current(store.root, path)
         p.expected[path] = now
         if ch.interleaved:
             p.conflicts[path] = "also edited between the agent's steps; putting it back would lose that edit"
@@ -305,7 +317,7 @@ def _plan(store: Store, turn: Turn, only: list | None = None) -> Plan:
         elif now == ABSENT:
             p.conflicts[path] = "deleted since this turn"
         else:
-            m = _merge(store, path, ch, now)
+            m = premerged[path] if path in premerged else _merge(store, path, ch, now)
             if m:
                 p.merges[path] = m
             else:

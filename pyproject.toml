@@ -36,7 +36,7 @@ Changelog = "https://github.com/Arshadk07/oops-agent/blob/main/CHANGELOG.md"
 Paper = "https://github.com/Arshadk07/oops-agent/blob/main/docs/oops-paper.pdf"
 
 [project.scripts]
-oops = "oops_agent.cli:main"
+oops = "oops_agent.entry:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
