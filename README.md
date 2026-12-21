@@ -1,6 +1,6 @@
 # oops
 
-**Ctrl+Z for AI coding agents.** Your agent deleted a folder or rewrote the wrong files? Type `oops` and that turn is taken back, including what shell commands like `rm -rf` did. Your own uncommitted edits are kept or merged, never silently overwritten.
+**Ctrl+Z for AI coding agents.** Your agent deleted a folder or rewrote the wrong files? Type `oops` and that turn is taken back, including what shell commands like `rm -rf` did to files git tracks or could track (not ignored files like `.env` or `node_modules`). Your own uncommitted edits are kept or merged, never silently overwritten.
 
 Works with **Codex CLI** and **Claude Code**, and through their documented hooks with **Cursor**, **Gemini CLI** and **GitHub Copilot CLI** ([agents](#agents)). Local, free, no API key, no service to run.
 
@@ -104,10 +104,23 @@ $ oops blame src/app.py
 
 - **Asking the agent to undo is another turn.** It rewrites the files again from memory, often misses what its shell commands changed, and spends tokens doing it. `oops` puts back the exact bytes, instantly, with no model involved.
 - **Git only knows what you committed.** Agents change files between your commits, many times per prompt. A `git checkout` throws away your own uncommitted edits along with the agent's.
-- **Native undo is partial.** Codex removed `/undo` ([#9203](https://github.com/openai/codex/issues/9203), 500+ 👍). Claude Code's `/rewind` doesn't track files changed by shell commands; its own docs list "Bash command changes not tracked" as a limitation ([checkpointing docs](https://code.claude.com/docs/en/checkpointing)).
+- **Native undo is partial.** Codex removed `/undo` ([#9203](https://github.com/openai/codex/issues/9203), 500+ 👍). Claude Code's `/rewind` (also `/undo`) doesn't track a file that only shell commands changed; its own docs list "Bash command changes not tracked" as a limitation ([checkpointing docs](https://code.claude.com/docs/en/checkpointing)).
 - **`oops` counts only what the agent did.** It compares the project just before and just after each of the agent's tool calls, so edits you make between the agent's tool calls are never counted as the agent's. An edit you make *while* a tool call is running (say, during a long test run) can't be told apart from the agent's; the plan shows it before anything is written, and `oops redo` brings it back.
 
-Already use [jj](https://github.com/jj-vcs/jj)? It snapshots your working copy too. `oops` is for plain git repos: no workflow change, and it undoes by agent turn.
+### How it compares
+
+Plenty of tools snapshot an agent's work; that part isn't new. What `oops` adds is **attribution per tool call plus a line-level merge**: it takes back what the agent did in a turn, across every agent you use, while your own edits survive, even edits in the same file.
+
+| | Shell changes (`rm -rf`) | Your edits since the agent | Scope |
+|---|---|---|---|
+| Claude Code `/rewind` | A file only shell commands changed isn't tracked ([docs](https://code.claude.com/docs/en/checkpointing)) | Restore can discard them | Claude Code |
+| Copilot CLI rewind | Tracked | Skips the whole file ([docs](https://docs.github.com/en/copilot/how-tos/copilot-cli/use-copilot-cli/roll-back-changes)) | Copilot CLI |
+| Cline, Roo, Gemini CLI checkpoints | Tracked (shadow git) | Restore resets the workspace | That one agent |
+| [agent-vcr](https://github.com/ixchio/agent-vcr) | Tracked, plus `.env`, databases, `.git` | Restores whole snapshots | 9 agents |
+| [rewindagents](https://github.com/Johnbjoseph-cybersec/rewindagents) | Tracked | Per step; refuses when they overlap | 7 agents |
+| **`oops`** | Tracked | Undoes the agent's lines, keeps yours, even in the same file | 5 agents |
+
+Already use [jj](https://github.com/jj-vcs/jj)? It snapshots your working copy when a jj command runs, but knows nothing about agent turns. `oops` is for plain git repos: no workflow change, and it undoes by agent turn. Sandboxes and worktrees limit damage; `oops` undoes it in place. They work well together.
 
 ## How it works
 
@@ -160,9 +173,10 @@ Be clear about this before you rely on it:
 
 - **Anything outside the project folder**: databases, deployed servers, `~/.ssh`, cloud resources, git pushes. If an agent drops a production table, `oops` can't help.
 - **Ignored files.** Files matched by `.gitignore` (like `node_modules/`, build output, `.env`) are not snapshotted, so they can't be restored.
-- **Secrets**, on purpose: `.env*`, `*.pem`, `*.key`, SSH keys and similar are never copied, even if your repo tracks them.
+- **Secrets**, on purpose: `.env*`, `.envrc`, `*.pem`, `*.key`, SSH keys, `credentials*.json`, service-account keys, Terraform state and `*.tfvars`, kube config and similar are never copied, even if your repo tracks them.
 - **Files over 5 MB** (change with `OOPS_MAX_FILE_MB`).
 - **The conversation.** `oops` restores files, not the agent's chat history.
+- **Two agents at once in one project.** Each records its own tool calls, but while both are running a change made in one's tool call can land in the other's window. Undo still shows the plan first.
 - **The agent's lines in hunks you also edited.** Where your edit overlaps or sits right next to the agent's, that hunk stays as you left it. Use `--force` for the whole file, or fix those lines by hand.
 - **Binary or non-UTF-8 files you edited after the turn** are kept whole, not merged.
 - Projects that aren't git repos (`git init` first), and folders that are your home directory.
