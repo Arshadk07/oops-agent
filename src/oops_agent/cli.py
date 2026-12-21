@@ -315,6 +315,9 @@ def main(argv=None) -> int:
     p.add_argument("event")
     p.add_argument("--agent", choices=["codex", "claude"], required=True)
 
+    for stream in (sys.stdout, sys.stderr):  # a Windows pipe is cp1252: print "?" rather than crash on "✓"
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or (argv[0].startswith("-") and argv[0] not in ("-h", "--help", "--version")) or argv[0].isdigit():
         argv = ["undo", *argv]  # plain `oops`, `oops -y`, `oops 7` all mean undo

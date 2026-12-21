@@ -199,6 +199,7 @@ def test_codex_remove_keeps_a_missing_final_newline(homes):
     assert (codex / "config.toml").read_text() == 'model = "x"'
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows guards files with ACLs, not mode bits")
 def test_the_saved_config_copies_are_private(tmp_path, monkeypatch):
     monkeypatch.setenv("OOPS_HOME", str(tmp_path / "home"))
     install._save_state({"x": {"before": "token = abc", "after": "0"}})

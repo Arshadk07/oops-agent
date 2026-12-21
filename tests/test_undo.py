@@ -144,7 +144,8 @@ def test_executable_bit_and_binary_content_survive(project, agent):
     agent.stop()
     undo_last(project)
     assert script.read_bytes() == b"#!/bin/sh\necho \x00\xff binary\n"
-    assert script.stat().st_mode & stat.S_IXUSR
+    if sys.platform != "win32":  # Windows has no executable bit
+        assert script.stat().st_mode & stat.S_IXUSR
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
@@ -288,6 +289,7 @@ def test_a_file_turned_into_a_folder_comes_back(project, agent):
     assert f.is_file() and f.read_text() == "# demo\n"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
 def test_a_folder_replaced_by_a_symlink_comes_back(project, agent, tmp_path):
     outside = tmp_path / "elsewhere"
     outside.mkdir()

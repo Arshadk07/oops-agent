@@ -479,9 +479,10 @@ def _write(full: Path, mode: str, data: bytes) -> None:
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
-            umask = os.umask(0)
-            os.umask(umask)
-            os.fchmod(f.fileno(), (0o777 if mode == "100755" else 0o666) & ~umask)
+            if sys.platform != "win32":  # no executable bit there (and no os.fchmod before Python 3.13)
+                umask = os.umask(0)
+                os.umask(umask)
+                os.fchmod(f.fileno(), (0o777 if mode == "100755" else 0o666) & ~umask)
         os.replace(tmp, full)
     except BaseException:
         with contextlib.suppress(OSError):
