@@ -407,7 +407,8 @@ def _unsafe_delete(store: Store, path: str, ch: Change, changed_ignores: set, mo
         return None
     if st.st_ctime < ch.since - 1:
         return "was here before this turn (hidden from snapshots then)"
-    if st.st_mtime < ch.since - 1 and ch.after[1] not in moved_from:  # a move keeps the old modified time; a file the agent wrote has a new one
+    # a move keeps the old modified time; a file the agent wrote has a new one
+    if st.st_mtime < ch.since - 1 and ch.after[1] not in moved_from:
         return "looks moved in from a file oops doesn't snapshot (ignored or secret), so deleting it could lose it"
     for ig in changed_ignores:
         folder = ig[: -len(".gitignore")]
