@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0
+
+- `oops protect PATTERN...`: opt-in snapshots of files oops otherwise skips (files git ignores, secrets like `.env`, local `*.db`/`*.sqlite`), so an agent's `rm -rf` or `git clean -fdx` of them can be undone. Per project; patterns are `.gitignore`-style and live in the store folder, not the repo. `oops protect --list` shows them, `oops status` too. Nothing is protected by default.
+- Protected files use the same planner and apply as every other file: merge with your later edits, `oops redo`, and an undo still never removes what its own first snapshot didn't save. A file that became protected during a tool call is kept, never deleted, by that turn's undo.
+- Protected copies are stored unencrypted in the private store (folder `0700`; object files are now created readable by their owner only) and a restored protected file comes back `0600`. `oops protect --remove PATTERN` rewrites every snapshot without those files, prunes the store and verifies the contents are gone. `oops diff` and `oops blame` never print a protected file's contents.
+- Protected files may be up to 50 MB (`OOPS_PROTECT_MAX_FILE_MB`); the 5 MB cap for everything else is unchanged. SQLite's `-wal` and `-journal` files are saved and restored with a protected database.
+- `oops guard on|off|status` (also `oops setup --guard`): opt-in. Before a shell command that no snapshot can undo (forced or deleting `git push`, `git clean -x`, `rm`/`mv` outside the project or on `.git`, `DROP TABLE`/`TRUNCATE` in `psql`/`mysql`/`sqlite3`, `terraform destroy`, `kubectl delete`, `docker volume rm`, `dd of=/dev/...`, `mkfs` and a few more) the agent asks you. Works in Claude Code and Copilot CLI, the two agents whose hook documentation lets a hook ask; in Codex, Cursor and Gemini CLI guard does nothing, and `oops guard status` says so. Guard never denies, and a command it can't parse runs as usual.
+- `oops guard check 'COMMAND'` shows what guard would do with a command, without running it.
+- Hook speed is unchanged with both features off (measured with `bench/speed.py` at 2,000 files, which now takes `--agent` and `--guard`).
+
 ## 0.2.0
 
 - Line-level undo for text files you edited after the turn: hunks only the agent touched are taken back, and where your edits overlap or touch the agent's, your version stays. The plan lists such files as `merge  path  (undid N agent hunks; kept M you also edited)`. A file where every agent hunk overlaps yours, binary and non-UTF-8 files stay `keep` as before. `--force` still puts the whole file back.
