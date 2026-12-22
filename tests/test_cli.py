@@ -199,6 +199,7 @@ def test_codex_remove_keeps_a_missing_final_newline(homes):
     assert (codex / "config.toml").read_text() == 'model = "x"'
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows guards files with ACLs, not mode bits")
 def test_the_saved_config_copies_are_private(tmp_path, monkeypatch):
     monkeypatch.setenv("OOPS_HOME", str(tmp_path / "home"))
     install._save_state({"x": {"before": "token = abc", "after": "0"}})
@@ -210,12 +211,12 @@ def test_the_saved_config_copies_are_private(tmp_path, monkeypatch):
 def test_status_sees_hooks_that_start_the_installed_script(homes, monkeypatch, script):
     # pipx and uv installs start oops through its script, which the configs store with escaped quotes
     monkeypatch.setattr(install, "launcher", lambda: [script])
-    assert install.installed() == {"codex": False, "claude": False}
+    assert not any(install.installed().values())
     install.setup("claude")
     assert install.installed()["claude"]
     if sys.version_info >= (3, 11):
         install.setup("codex")
-        assert install.installed() == {"codex": True, "claude": True}
+        assert install.installed()["codex"] and install.installed()["claude"]
         install.setup("codex")  # setting up again replaces its own block, it doesn't refuse or duplicate
         codex, _ = homes
         assert (codex / "config.toml").read_text().count(install.BLOCK_BEGIN) == 1
@@ -244,7 +245,7 @@ def test_setup_with_no_agent_and_none_installed_says_so(tmp_path, monkeypatch, c
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "no-claude"))
     monkeypatch.setattr(install.shutil, "which", lambda name: None)
     assert main(["setup"]) == 1
-    assert "found neither Codex nor Claude Code" in capsys.readouterr().err
+    assert "found no supported agent" in capsys.readouterr().err
 
 
 def test_nothing_recorded_yet_says_start_a_session_once_hooks_are_in(project, monkeypatch, capsys):
@@ -271,3 +272,105 @@ def test_redo_says_your_undo_made_the_change(project, agent, monkeypatch, capsys
     assert main(["redo", "-y"]) == 0
     assert "(deleted by your undo)" in capsys.readouterr().out
     assert (project / "new.txt").exists()
+
+
+def test_dry_run_shows_the_plan_and_changes_nothing(project, agent):
+    agent.prompt("x")
+    agent.tool(lambda: (project / "README.md").unlink())
+    agent.stop()
+    r = oops(["undo", "--dry-run"], project, input="")
+    assert r.returncode == 0, r.stderr
+    assert "restore  README.md" in r.stdout and "Dry run: nothing was changed." in r.stdout
+    assert not (project / "README.md").exists()
+
+
+def test_the_plan_shows_merged_files_with_their_hunks(project, agent, monkeypatch, capsys):
+    f = project / "notes.txt"
+    lines = ["line %d\n" % i for i in range(1, 13)]
+    f.write_text("".join(lines))
+    agent.prompt("edit notes")
+    agent.tool(lambda: f.write_text("".join(["agent\n", *lines[1:]])))
+    agent.stop()
+    f.write_text("".join(["agent\n", *lines[1:-1], "mine\n"]))
+    monkeypatch.chdir(project)
+    assert cli.main(["--dry-run"]) == 0
+    assert "merge    notes.txt  (undid 1 agent hunk; your edits stay)" in capsys.readouterr().out
+    assert cli.main(["-y"]) == 0
+    out = capsys.readouterr().out
+    assert "0 restored, 1 merged, 0 removed" in out
+    assert f.read_text() == "".join([*lines[:-1], "mine\n"])
+
+
+def test_a_file_edited_while_you_confirm_is_kept_and_reported(project, agent, monkeypatch, capsys):
+    agent.prompt("x")
+    agent.tool(lambda: (project / "README.md").write_text("agent\n"))
+    agent.stop()
+    monkeypatch.chdir(project)
+
+    def you_type_then_confirm(question, yes):
+        (project / "README.md").write_text("typed meanwhile\n")
+        return True
+    monkeypatch.setattr(cli, "confirm", you_type_then_confirm)
+    assert cli.main([]) == 1
+    assert "kept README.md (changed after the plan was shown; left as it is)" in capsys.readouterr().out
+    assert (project / "README.md").read_text() == "typed meanwhile\n"
+
+
+# ------------------------------------------------------------------------------ /oops in the chat
+
+
+def test_slash_command_is_opt_in_and_remove_takes_it_out(homes):
+    _, claude = homes
+    command = claude / "commands" / "oops.md"
+    install.setup("claude")
+    assert not command.exists()
+    messages = install.setup("claude", slash_command=True)
+    text = command.read_text()
+    assert text.startswith("---\ndescription: ") and "\ndisable-model-invocation: true\n---\n" in text
+    assert "undo --dry-run $ARGUMENTS`" in text and "undo N -y`" in text
+    assert any("/oops" in m for m in messages) and install.command_installed()
+    install.setup("claude", slash_command=True)  # idempotent
+    install.setup("claude", remove=True)
+    assert not command.exists() and not install.command_installed()
+    assert not (claude / "settings.json").exists()  # oops had created it
+
+
+def test_slash_command_never_replaces_your_own_oops_command(homes):
+    _, claude = homes
+    command = claude / "commands" / "oops.md"
+    command.parent.mkdir()
+    command.write_text("my own /oops\n")
+    messages = install.setup("claude", slash_command=True)
+    assert command.read_text() == "my own /oops\n" and any("left it alone" in m for m in messages)
+    install.setup("claude", remove=True)
+    assert command.read_text() == "my own /oops\n"
+
+
+def test_slash_command_you_edited_is_removed_with_a_backup(homes):
+    _, claude = homes
+    command = claude / "commands" / "oops.md"
+    install.setup("claude", slash_command=True)
+    command.write_text(command.read_text() + "\nAlways answer in French.\n")
+    install.setup("claude", remove=True)
+    assert not command.exists()
+    assert "French" in next(command.parent.glob("oops.md.bak-oops-*")).read_text()
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="TOML validation needs tomllib")
+def test_codex_gets_no_slash_command(homes):
+    codex, _ = homes
+    messages = install.setup("codex", slash_command=True)
+    assert any("No /oops command for Codex" in m for m in messages)
+    assert not (codex / "prompts").exists()
+
+
+def test_setup_slash_command_from_the_cli(homes, monkeypatch, capsys):
+    monkeypatch.setattr(install.shutil, "which", lambda name: None)
+    codex, claude = homes
+    codex.rmdir()
+    assert cli.main(["setup", "--slash-command"]) == 0
+    assert (claude / "commands" / "oops.md").exists()
+    assert cli.main(["status"]) == 0
+    assert "/oops command installed" in capsys.readouterr().out
+    assert cli.main(["setup", "--remove"]) == 0
+    assert not (claude / "commands" / "oops.md").exists()

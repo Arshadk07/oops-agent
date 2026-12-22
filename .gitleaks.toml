@@ -1,0 +1,8 @@
+# The secrets scan runs on every push. Test files write made-up keys into temporary .env files
+# to check that `oops protect` restores and purges them; those are not real credentials.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Made-up keys in tests"
+paths = ['''^tests/''', '''^bench/''']

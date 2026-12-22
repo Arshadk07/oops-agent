@@ -57,6 +57,100 @@ def test_your_edits_between_tool_calls_are_not_counted_as_the_agents(project, ag
     assert (project / "src" / "utils" / "u0.py").exists()
 
 
+def test_a_file_you_save_during_an_edit_tool_call_is_not_the_agents(project, agent):
+    # Claude Code fires PreToolUse before its permission prompt: you may save other files while it waits
+    app = project / "src" / "app.py"
+
+    def edit_while_you_save():
+        (project / "README.md").write_text("# saved by me at the permission prompt\n")
+        (project / "notes.txt").write_text("a file I created meanwhile\n")
+        app.write_text("agent version\n")
+
+    agent.prompt("edit app")
+    agent.tool(edit_while_you_save, name="Edit", tool_input={"file_path": str(app)})
+    agent.stop()
+
+    store, turn = last_turn(project)
+    assert sorted(undo.changes(store, turn)) == ["src/app.py"]
+    undo.apply(store, undo.plan(store, turn))
+    assert app.read_text() == "import utils\n"
+    assert (project / "README.md").read_text() == "# saved by me at the permission prompt\n"
+    assert (project / "notes.txt").read_text() == "a file I created meanwhile\n"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_an_edit_tool_writing_through_a_symlink_is_still_undone(project, agent):
+    real = project / "src" / "app.py"
+    link = project / "app_link.py"
+    link.symlink_to(real)
+    agent.prompt("edit through the link")
+    agent.tool(lambda: real.write_text("agent version\n"), name="Write", tool_input={"file_path": str(link)})
+    agent.stop()
+
+    store, turn = last_turn(project)
+    assert "src/app.py" in undo.changes(store, turn)  # the named path didn't change: count what did
+    undo.apply(store, undo.plan(store, turn))
+    assert real.read_text() == "import utils\n"
+
+
+def test_force_never_removes_what_its_own_snapshot_could_not_save(project, agent, monkeypatch):
+    monkeypatch.setenv("OOPS_MAX_FILE_MB", "1")
+    from oops_agent import store as store_mod
+    monkeypatch.setattr(store_mod, "MAX_FILE_BYTES", 1024 * 1024)
+    agent.prompt("make out.txt")
+    agent.tool(lambda: (project / "out.txt").write_text("small\n"))
+    agent.stop()
+    (project / "out.txt").write_bytes(b"x" * (2 * 1024 * 1024))  # you grew it past the snapshot limit
+
+    store, turn = last_turn(project)
+    r = undo.apply(store, undo.plan(store, turn), force=True)
+    assert "out.txt" in r["kept"] and r["deleted"] == []
+    assert (project / "out.txt").stat().st_size == 2 * 1024 * 1024
+
+
+def test_a_created_file_with_an_old_modified_time_was_moved_in_and_is_kept(project, agent):
+    hidden = project / "local.json"  # pretend: a file oops doesn't snapshot
+    hidden.write_text('{"mine": true}\n')
+    old = os.stat(hidden).st_mtime - 3600
+    os.utime(hidden, (old, old))
+
+    def move():
+        os.rename(hidden, project / "data.json")
+
+    with open(project / ".git" / "info" / "exclude", "a") as f:
+        f.write("local.json\n")  # ignored before the turn starts, so no snapshot ever holds it
+    agent.prompt("tidy")
+    agent.tool(move)
+    agent.stop()
+
+    store, turn = last_turn(project)
+    p = undo.plan(store, turn)
+    assert "data.json" in p.conflicts and "data.json" not in p.restore
+    undo.apply(store, p)
+    assert (project / "data.json").read_text() == '{"mine": true}\n'
+
+
+def test_a_folder_the_agent_moved_goes_back_and_the_moved_copies_are_removed(project, agent):
+    src = project / "lib"
+    src.mkdir()
+    for name in ("a.py", "b.py"):
+        f = src / name
+        f.write_text("# %s\n" % name)
+        old = os.stat(f).st_mtime - 3600  # an old file keeps its modified time through a move
+        os.utime(f, (old, old))
+
+    agent.prompt("rename lib to core")
+    agent.tool(lambda: os.rename(src, project / "core"))
+    agent.stop()
+
+    store, turn = last_turn(project)
+    p = undo.plan(store, turn)
+    assert not p.conflicts
+    undo.apply(store, p)
+    assert (src / "a.py").read_text() == "# a.py\n" and (src / "b.py").exists()
+    assert not (project / "core").exists()
+
+
 def test_a_file_you_edited_after_the_turn_is_kept_not_overwritten(project, agent):
     agent.prompt("edit app")
     agent.tool(lambda: (project / "src" / "app.py").write_text("agent version\n"))
@@ -144,7 +238,8 @@ def test_executable_bit_and_binary_content_survive(project, agent):
     agent.stop()
     undo_last(project)
     assert script.read_bytes() == b"#!/bin/sh\necho \x00\xff binary\n"
-    assert script.stat().st_mode & stat.S_IXUSR
+    if sys.platform != "win32":  # Windows has no executable bit
+        assert script.stat().st_mode & stat.S_IXUSR
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
@@ -288,6 +383,7 @@ def test_a_file_turned_into_a_folder_comes_back(project, agent):
     assert f.is_file() and f.read_text() == "# demo\n"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
 def test_a_folder_replaced_by_a_symlink_comes_back(project, agent, tmp_path):
     outside = tmp_path / "elsewhere"
     outside.mkdir()
@@ -359,3 +455,146 @@ def test_turn_numbers_survive_maintenance(project, agent):
     store.maintain(keep_days=7)
     after = {t.prompt: t.number for t in undo.turns(store)}
     assert after == {"turn 1": before["turn 1"]}
+
+
+# ----------------------------------------------------------------------------- line merge
+
+LINES = ["line %d\n" % i for i in range(1, 13)]
+
+
+def text(*changes):
+    """LINES with some replaced: text((2, "x\n"), ...)."""
+    out = list(LINES)
+    for i, new in changes:
+        out[i - 1] = new
+    return "".join(out)
+
+
+def agent_edits_then_you_edit(project, agent, yours):
+    f = project / "notes.txt"
+    f.write_text(text())
+    run(["git", "add", "notes.txt"], project)
+    agent.prompt("edit notes")
+    agent.tool(lambda: f.write_text(text((2, "agent 2\n"), (9, "agent 9\n"))))
+    agent.stop()
+    f.write_text(yours)
+    return f
+
+
+def test_agent_only_hunks_are_undone_and_your_edits_kept(project, agent):
+    f = agent_edits_then_you_edit(project, agent, text((2, "agent 2\n"), (5, "mine 5\n"), (9, "agent 9\n")))
+    p, r = undo_last(project)
+    assert p.conflicts == {} and p.merges["notes.txt"].undone == 2 and p.merges["notes.txt"].kept == 0
+    assert r["merged"] == ["notes.txt"]
+    assert f.read_text() == text((5, "mine 5\n"))
+
+
+def test_overlapping_hunks_keep_your_version(project, agent):
+    f = agent_edits_then_you_edit(project, agent, text((2, "agent 2\n"), (9, "agent 9, fixed by me\n")))
+    p, r = undo_last(project)
+    m = p.merges["notes.txt"]
+    assert (m.undone, m.kept) == (1, 1)
+    assert f.read_text() == text((9, "agent 9, fixed by me\n"))
+
+
+def test_a_file_where_every_agent_hunk_is_yours_too_stays_keep(project, agent):
+    f = agent_edits_then_you_edit(project, agent, text((2, "mine 2\n"), (9, "mine 9\n")))
+    p, r = undo_last(project)
+    assert p.merges == {} and "notes.txt" in p.conflicts
+    assert f.read_text() == text((2, "mine 2\n"), (9, "mine 9\n"))
+
+
+def test_force_puts_the_whole_file_back_instead_of_merging(project, agent):
+    f = agent_edits_then_you_edit(project, agent, text((2, "agent 2\n"), (5, "mine 5\n"), (9, "agent 9\n")))
+    p, r = undo_last(project, force=True)
+    assert r["restored"] == ["notes.txt"] and r["merged"] == []
+    assert f.read_text() == text()
+
+
+def test_redo_after_a_merge_brings_your_version_back(project, agent):
+    yours = text((2, "agent 2\n"), (5, "mine 5\n"), (9, "agent 9\n"))
+    f = agent_edits_then_you_edit(project, agent, yours)
+    store, turn = last_turn(project)
+    undo.apply(store, undo.plan(store, turn))
+    undo.apply(store, undo.plan(store, undo.turns(store)[-1]))  # redo
+    assert f.read_text() == yours
+
+
+def test_binary_files_are_never_merged(project, agent):
+    f = project / "data.bin"
+    f.write_bytes(b"\x00head\n" + b"".join(x.encode() for x in LINES))
+    agent.prompt("edit data")
+    agent.tool(lambda: f.write_bytes(b"\x00head\nagent\n" + b"".join(x.encode() for x in LINES[1:])))
+    agent.stop()
+    f.write_bytes(f.read_bytes() + b"mine\n")
+    p, r = undo_last(project)
+    assert p.merges == {} and "data.bin" in p.conflicts
+    assert f.read_bytes().endswith(b"mine\n")
+
+
+def test_a_file_the_agent_created_and_you_edited_is_kept_whole(project, agent):
+    f = project / "new.txt"
+    agent.prompt("create")
+    agent.tool(lambda: f.write_text(text()))
+    agent.stop()
+    f.write_text(text((5, "mine\n")))
+    p, r = undo_last(project)
+    assert p.merges == {} and "new.txt" in p.conflicts and f.exists()
+
+
+# ----------------------------------------------------------------------------- re-check before writing
+
+
+def test_a_file_changed_between_the_plan_and_the_undo_is_kept(project, agent):
+    restored, merged = project / "README.md", project / "notes.txt"
+    agent_edits_then_you_edit(project, agent, text((2, "agent 2\n"), (5, "mine 5\n"), (9, "agent 9\n")))
+    agent.prompt("one more")
+    agent.tool(lambda: restored.write_text("agent readme\n"))
+    agent.stop()
+    store, turn = last_turn(project)
+    p = undo.plan(store, turn)
+    assert list(p.restore) == ["README.md"]
+    restored.write_text("typed while the plan was on screen\n")
+    r = undo.apply(store, p)
+    assert r["kept"] == {"README.md": "changed after the plan was shown"} and r["restored"] == []
+    assert restored.read_text() == "typed while the plan was on screen\n"
+
+    first = [t for t in undo.turns(store) if t.agent != undo.OOPS][0]
+    p = undo.plan(store, first)
+    assert list(p.merges) == ["notes.txt"]
+    merged.write_text(merged.read_text() + "late line\n")
+    r = undo.apply(store, p)
+    assert list(r["kept"]) == ["notes.txt"] and r["merged"] == []
+    assert merged.read_text().endswith("late line\n")
+
+
+def test_force_still_overwrites_a_file_changed_after_the_plan(project, agent):
+    f = project / "README.md"
+    agent.prompt("x")
+    agent.tool(lambda: f.write_text("agent\n"))
+    agent.stop()
+    store, turn = last_turn(project)
+    p = undo.plan(store, turn)
+    f.write_text("late\n")
+    r = undo.apply(store, p, force=True)
+    assert r["kept"] == {} and f.read_text() == "# demo\n"
+
+
+# ----------------------------------------------------------------------------- undo from inside the chat
+
+
+def test_an_undo_run_inside_a_tool_call_is_not_counted_as_the_agents(project):
+    a = Agent(project, agent="claude")
+    a.start()
+    a.prompt("edit")
+    a.tool(lambda: (project / "README.md").write_text("agent\n"), name="Write")
+    a.stop()
+    store = Store(project)
+    first = undo.turns(store)[-1]
+    a.prompt("/oops")
+    a.tool(lambda: undo.apply(store, undo.plan(store, first)), name="Bash")  # the agent runs `oops undo -y`
+    a.stop()
+    assert (project / "README.md").read_text() == "# demo\n"
+    chat = [t for t in undo.turns(store) if t.prompt == "/oops"][0]
+    assert undo.changes(store, chat) == {}
+    assert first.number in undo.undone_turns(undo.turns(store))

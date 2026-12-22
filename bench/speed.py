@@ -33,11 +33,11 @@ def make_project(root: Path, files: int) -> None:
         subprocess.run(cmd, cwd=root, check=True, env=env)
 
 
-def hook(event: str, root: Path, env: dict, tid: str) -> float:
-    payload = json.dumps({"session_id": "bench", "turn_id": "t1", "cwd": str(root), "tool_name": "shell",
-                          "tool_use_id": tid, "prompt": "bench"})
+def hook(event: str, root: Path, env: dict, tid: str, agent: str = "codex") -> float:
+    payload = json.dumps({"session_id": "bench", "turn_id": "t1", "cwd": str(root), "tool_name": "Bash",
+                          "tool_input": {"command": "npm test && git status"}, "tool_use_id": tid, "prompt": "bench"})
     start = time.perf_counter()
-    subprocess.run([sys.executable, "-I", "-m", "oops_agent", "hook", event, "--agent", "codex"],
+    subprocess.run([sys.executable, "-I", "-m", "oops_agent", "hook", event, "--agent", agent],
                    input=payload, text=True, env=env, cwd=root, check=True, capture_output=True)
     return (time.perf_counter() - start) * 1000
 
@@ -47,6 +47,8 @@ def main() -> int:
     ap.add_argument("--files", type=int, default=50000)
     ap.add_argument("--calls", type=int, default=20)
     ap.add_argument("--max-median-ms", type=float, default=0)
+    ap.add_argument("--agent", default="codex", help="whose hooks to time (claude also runs `oops guard`'s check)")
+    ap.add_argument("--guard", action="store_true", help="time with `oops guard` on")
     args = ap.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp) / "project"
@@ -55,15 +57,18 @@ def main() -> int:
         make_project(root, args.files)
         print("built %d-file project in %.1f s" % (args.files, time.perf_counter() - t))
         env = {**os.environ, "OOPS_HOME": str(Path(tmp) / "oops-home")}
-        first = hook("SessionStart", root, env, "start")
-        hook("UserPromptSubmit", root, env, "p")
+        if args.guard:
+            (Path(tmp) / "oops-home").mkdir()
+            (Path(tmp) / "oops-home" / "guard").write_text("on\n")
+        first = hook("SessionStart", root, env, "start", args.agent)
+        hook("UserPromptSubmit", root, env, "p", args.agent)
         times = []
         files = sorted(root.glob("pkg*/m*.py"))
         for i in range(args.calls):
-            times.append(hook("PreToolUse", root, env, "c%d" % i))
+            times.append(hook("PreToolUse", root, env, "c%d" % i, args.agent))
             with open(files[(i * 7919) % len(files)], "a") as f:
                 f.write("edited = %d\n" % i)
-            times.append(hook("PostToolUse", root, env, "c%d" % i))
+            times.append(hook("PostToolUse", root, env, "c%d" % i, args.agent))
         med, p95 = statistics.median(times), sorted(times)[int(len(times) * 0.95) - 1]
         print("first snapshot (seeded from the project's index): %.0f ms" % first)
         print("per hook call: median %.0f ms, p95 %.0f ms (%d calls, includes Python start-up)" % (med, p95, len(times)))
