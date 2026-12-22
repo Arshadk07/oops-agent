@@ -21,6 +21,7 @@ def isolated(tmp_path, monkeypatch):
     # agents' config folders default to ~/.cursor, ~/.gemini, ~/.copilot: never the real ones
     (tmp_path / "home").mkdir()
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))  # where Windows looks
     for var in ("COPILOT_HOME", "GEMINI_CLI_HOME", "CURSOR_PROJECT_DIR"):
         monkeypatch.delenv(var, raising=False)
     # hooks start `oops maintain` as a detached process; in tests it would run beside the test and

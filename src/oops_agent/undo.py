@@ -20,7 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .store import Store, git
+from .store import Store, git, remove_file
 
 ABSENT = ("", "")  # (mode, sha) of a path that does not exist
 OOPS = "oops"
@@ -505,7 +505,7 @@ def apply(store: Store, p: Plan, force: bool = False) -> dict:
                 if full.is_dir() and not full.is_symlink():
                     result["skipped"][path] = "is now a folder"
                     continue
-                full.unlink()
+                remove_file(full)
                 result["deleted"].append(path)
                 _prune_empty_dirs(root, full.parent)
             except FileNotFoundError:
@@ -554,7 +554,7 @@ def _write(full: Path, mode: str, data: bytes, private: bool = False) -> None:
     """private: a file under `oops protect` (a secret, a database) comes back readable by you only."""
     full.parent.mkdir(parents=True, exist_ok=True)
     if full.is_symlink() or (full.exists() and not full.is_dir()):
-        full.unlink()
+        remove_file(full)
     elif full.is_dir():
         raise OSError("a folder is in the way")
     if mode == "120000":

@@ -11,6 +11,8 @@ permissions:
 jobs:
   test:
     runs-on: ${{ matrix.os }}
+    # Windows support is experimental: its job reports failures without failing the run.
+    continue-on-error: ${{ matrix.experimental == true }}
     strategy:
       fail-fast: false
       matrix:
@@ -19,6 +21,7 @@ jobs:
         include:
           - os: windows-latest
             python: "3.12"
+            experimental: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

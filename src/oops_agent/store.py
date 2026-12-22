@@ -35,6 +35,15 @@ IDENTITY = {"GIT_AUTHOR_NAME": "oops", "GIT_AUTHOR_EMAIL": "oops@localhost",
             "GIT_COMMITTER_NAME": "oops", "GIT_COMMITTER_EMAIL": "oops@localhost"}
 
 
+def remove_file(path) -> None:
+    """Delete a file. Windows refuses to delete a read-only one (git's objects are), so clear that first."""
+    try:
+        os.unlink(path)
+    except PermissionError:
+        os.chmod(path, 0o600)
+        os.unlink(path)
+
+
 class StoreError(Exception):
     pass
 
@@ -360,7 +369,7 @@ class Store:
         for sha in shas - used:
             loose = self.gitdir / "objects" / sha[:2] / sha[2:]
             with contextlib.suppress(OSError):
-                loose.unlink()
+                remove_file(loose)
 
     def _next_id(self) -> int:
         last = self.last()
