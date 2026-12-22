@@ -40,6 +40,8 @@ def remove_file(path) -> None:
     try:
         os.unlink(path)
     except PermissionError:
+        if sys.platform != "win32" or os.path.islink(path):  # never change permissions through a link
+            raise
         os.chmod(path, 0o600)
         os.unlink(path)
 
