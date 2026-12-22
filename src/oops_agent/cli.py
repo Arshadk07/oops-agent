@@ -5,7 +5,7 @@ import os
 import sys
 import time
 
-from . import __version__, blame, hook, install, undo
+from . import __version__, blame, hook, install, protect, undo
 from .store import Store, StoreError, git, is_secret, project_root
 
 USE_COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
@@ -188,11 +188,17 @@ def cmd_diff(args) -> int:
         return 0
     if not turn.step:
         print_steps(store, turn)
+    prot = store.protected()
+    hidden = sorted(p for p in ch if prot and prot.matches(p))  # secrets, databases: never printed
+    shown = [p for p in ch if p not in hidden]
     wins = undo._windows(turn)
-    with store.lock():  # reads snapshot contents: see undo.plan()
-        r = git(["-c", "color.ui=%s" % ("always" if USE_COLOR else "never"), "diff", wins[0][0], wins[-1][1], "--", *ch],
-                env={"GIT_DIR": str(store.gitdir), "GIT_LITERAL_PATHSPECS": "1"})
-    sys.stdout.write(r.stdout.decode(errors="replace"))
+    if shown:
+        with store.lock():  # reads snapshot contents: see undo.plan()
+            r = git(["-c", "color.ui=%s" % ("always" if USE_COLOR else "never"), "diff", wins[0][0], wins[-1][1], "--", *shown],
+                    env={"GIT_DIR": str(store.gitdir), "GIT_LITERAL_PATHSPECS": "1"})
+        sys.stdout.write(r.stdout.decode(errors="replace"))
+    for path in hidden:
+        print("%s: %s (protected file: contents not shown)" % (path, describe(*ch[path])))
     return 0
 
 
@@ -217,8 +223,11 @@ def cmd_blame(args) -> int:
     full = store.root / path
     if not path or full.is_dir():
         sys.exit("oops: blame works on a file, not a folder.")
+    prot = store.protected()
+    if prot and prot.matches(path):
+        sys.exit("oops: %s is a protected file; oops restores those but never prints their contents." % path)
     if is_secret(path):
-        sys.exit("oops: %s looks like a secret, so it is never snapshotted." % path)
+        sys.exit("oops: %s looks like a secret, so it is never snapshotted (unless you `oops protect` it)." % path)
     try:
         data = full.read_bytes()
     except FileNotFoundError:
@@ -272,6 +281,9 @@ def cmd_status(args) -> int:
     print("records  %d snapshots, %d turns" % (len(recs), len([t for t in undo.turns(store) if t.agent != undo.OOPS])))
     if ms:
         print("speed    %d ms median per tool call" % sorted(ms)[len(ms) // 2])
+    prot = store.protected()
+    if prot and prot.patterns:
+        print("protect  %s (copies stored unencrypted in the store; `oops protect --list`)" % ", ".join(sorted(prot.patterns)))
     if store.borrowing():
         print("note     first snapshot still reads from the project's .git (fixed on the next maintenance)")
     errors = store.dir / "errors.log"
@@ -281,6 +293,82 @@ def cmd_status(args) -> int:
             print("recent problems:")
             for line in lines:
                 print("  " + line)
+    return 0
+
+
+def cmd_protect(args) -> int:
+    root = project_root(os.getcwd())
+    if root is None:
+        sys.exit("oops: run this inside the git project to protect files in.")
+    store = Store(root)
+    try:
+        patterns = list(dict.fromkeys(protect.clean(p) for p in args.patterns))
+    except ValueError as e:
+        sys.exit("oops: %s." % e)
+    if args.remove:
+        return unprotect(store, patterns)
+    if not patterns or args.list:
+        return list_protected(store)
+    store.dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(store.dir, 0o700)
+    with store.lock():
+        if store.exists():  # stores made before 0.3.0: new objects readable by their owner only
+            git(["config", "core.sharedRepository", "0600"], env={"GIT_DIR": str(store.gitdir)})
+        prot = protect.Protect(store.protect_path)
+        for p in patterns:
+            prot.add(p)
+        prot.save()
+        # saved right away, not at the agent's next tool call
+        store.snapshot({"agent": undo.OOPS, "session": "protect", "event": "start", "turn": "protect"})
+    print("Protecting %s in %s." % (", ".join(patterns), root))
+    list_protected(store, header=False)
+    print("Copies are stored unencrypted in %s, readable only by your user,\nand dropped with old snapshots "
+          "(7 days). Stop and delete every copy: oops protect --remove PATTERN" % store.dir)
+    return 0
+
+
+def list_protected(store: Store, header: bool = True) -> int:
+    prot = store.protected() if store.dir.exists() else None
+    if not prot or not prot.patterns:
+        print("Nothing is protected in %s. `oops protect .env '*.db'` snapshots files oops otherwise skips." % store.root)
+        return 0
+    if header:
+        print("Protected in %s: %s" % (store.root, ", ".join(sorted(prot.patterns))))
+    with store.lock():
+        tracked = git(["ls-files", "-z"], env=store.env, check=False).stdout.decode("utf-8", "surrogateescape").split("\0")
+    saved = sorted(p for p in tracked if p and prot.matches(p))
+    big = sorted(p for p in store._big()["now"] if prot.matches(p))
+    if saved:
+        print("  saved: %s%s" % (", ".join(saved[:8]), " (+%d more)" % (len(saved) - 8) if len(saved) > 8 else ""))
+    else:
+        print("  no file matches yet; one that appears is saved from then on. A bare name like *.db isn't looked for\n"
+              "  inside folders the project ignores: name the folder (data/) or the path (data/*.db).")
+    if big:
+        print("  too big, not saved (over %d MB; raise OOPS_PROTECT_MAX_FILE_MB): %s"
+              % (prot.max_bytes // (1024 * 1024), ", ".join(big)))
+    return 0
+
+
+def unprotect(store: Store, patterns: list) -> int:
+    prot = store.protected() if store.dir.exists() else None
+    unknown = [p for p in patterns if not prot or p not in prot.patterns]
+    if not patterns or unknown:
+        sys.exit("oops: %s (see `oops protect --list`)." % ("not protected: %s" % ", ".join(unknown) if unknown
+                                                              else "name the pattern to stop protecting"))
+    with store.lock():
+        prot = store.protected()
+        for p in patterns:
+            prot.remove(p)
+        gone = sorted(p for p in prot.paths if not prot.matches(p))
+        deleted, shared = protect.forget(store, gone)  # first: if it fails, the patterns are still listed
+        prot.paths -= set(gone)
+        prot.save()
+    print("No longer protecting %s." % ", ".join(patterns))
+    print("Deleted every stored copy of %d file%s (%d version%s) from the store; oops can no longer restore them."
+          % (len(gone), "" if len(gone) == 1 else "s", deleted, "" if deleted == 1 else "s"))
+    if shared:
+        print("  %d version%s had the same content as a file that is still snapshotted (or in the project's own git), and stay%s."
+              % (shared, "" if shared == 1 else "s", "s" if shared == 1 else ""))
     return 0
 
 
@@ -375,6 +463,10 @@ def main(argv=None) -> int:
     p.add_argument("path")
     p.add_argument("--json", action="store_true", help="machine-readable output")
     sub.add_parser("status", help="hooks, snapshot store and speed")
+    p = sub.add_parser("protect", help="also snapshot files oops skips: ignored files, secrets, databases (opt-in)")
+    p.add_argument("patterns", nargs="*", metavar="PATTERN", help="like a .gitignore line: .env, '*.db', data/")
+    p.add_argument("--list", action="store_true", help="what is protected here (also plain `oops protect`)")
+    p.add_argument("--remove", action="store_true", help="stop protecting PATTERN and delete every stored copy")
     p = sub.add_parser("setup", help="connect oops to your agents (all it finds, or the one named)")
     p.add_argument("agent", nargs="?", choices=hook.AGENTS,
                    help="only this agent; without --write, print its hooks to add by hand")
@@ -413,4 +505,5 @@ def main(argv=None) -> int:
 
 def dispatch(args) -> int:
     return {"redo": lambda a: cmd_undo(a, redo=True), "list": cmd_list, "diff": cmd_diff, "status": cmd_status,
-            "setup": cmd_setup, "snapshot": cmd_snapshot, "maintain": cmd_maintain, "blame": cmd_blame}[args.cmd](args)
+            "setup": cmd_setup, "protect": cmd_protect, "snapshot": cmd_snapshot,
+            "maintain": cmd_maintain, "blame": cmd_blame}[args.cmd](args)

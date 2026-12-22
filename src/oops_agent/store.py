@@ -104,6 +104,7 @@ class Store:
         self.log_path = self.dir / "log.jsonl"
         self.state_dir = self.dir / "sessions"
         self.big_path = self.dir / "too-big.json"
+        self.protect_path = self.dir / "protect.json"
 
     # ------------------------------------------------------------------ setup
 
@@ -124,7 +125,8 @@ class Store:
         git(["init", "-q", "--bare", str(self.gitdir)])
         for k, v in (("core.autocrlf", "false"), ("core.safecrlf", "false"), ("core.fileMode", "true"),
                      ("core.symlinks", "true"), ("core.untrackedCache", "true"), ("gc.auto", "0"),
-                     ("core.bigFileThreshold", "1m"), ("index.skipHash", "true"), ("advice.addEmbeddedRepo", "false")):
+                     ("core.bigFileThreshold", "1m"), ("index.skipHash", "true"), ("advice.addEmbeddedRepo", "false"),
+                     ("core.sharedRepository", "0600")):  # objects readable by their owner only
             git(["config", k, v], env={"GIT_DIR": str(self.gitdir)})
         info = self.gitdir / "info"
         info.mkdir(exist_ok=True)
@@ -213,10 +215,13 @@ class Store:
         if created:
             self.seed()
         self._clear_stale_git_lock()
-        self._recheck_big_files()
+        prot = self.protected()
+        self._recheck_big_files(prot)
         self._sync_excludes()
         git(["add", "-A", "--ignore-errors", "."], env=self.env, cwd=self.root, check=False)
-        self._drop_unwanted()
+        self._drop_unwanted(prot)
+        if prot:
+            self._add_protected(prot)
         tree = git(["write-tree"], env=self.env).stdout.decode().strip()
         # the ref points at the tree itself: diff-tree, cat-file and rev-list take a tree as well as a
         # commit, and dropping the ref still frees it. "commit" stays in the record for old readers.
@@ -263,12 +268,12 @@ class Store:
     def was_too_big(self, path: str) -> bool:
         return path in self._big()["ever"]
 
-    def _recheck_big_files(self) -> None:
+    def _recheck_big_files(self, prot=None) -> None:
         big = self._big()
         shrunk = set()
         for n in big["now"]:
             try:
-                if (self.root / n).stat().st_size <= MAX_FILE_BYTES:
+                if (self.root / n).stat().st_size <= (prot.max_bytes if prot and prot.matches(n) else MAX_FILE_BYTES):
                     shrunk.add(n)
             except OSError:
                 shrunk.add(n)
@@ -276,15 +281,49 @@ class Store:
             big["now"] -= shrunk
             self._save_big(big)
 
-    def _drop_unwanted(self) -> None:
+    def protected(self):
+        """The project's `oops protect` settings, or None when nothing is protected (the usual case:
+        then a snapshot pays one failed stat for the feature)."""
+        if not self.protect_path.exists():
+            return None
+        from .protect import Protect
+        return Protect(self.protect_path)
+
+    def _add_protected(self, prot) -> None:
+        """Put the protected files this snapshot skipped (ignored, secret) into it after all. Once in
+        our index they are tracked: `git add -A` picks up their later changes and deletions itself."""
+        r = git(["ls-files", "-o", "-i", "--exclude-standard", "--directory", "-z"], env=self.env, cwd=self.root, check=False)
+        skipped = [n for n in r.stdout.decode("utf-8", "surrogateescape").split("\0") if n]
+        big = self._big()
+        add, too_big = [], []
+        for n in prot.candidates(self.root, skipped):
+            try:
+                size = os.lstat(self.root / n).st_size
+            except OSError:
+                continue
+            (too_big if size > prot.max_bytes else add).append(n)
+        if set(too_big) - big["now"]:
+            big["now"].update(too_big)
+            big["ever"].update(too_big)
+            self._save_big(big)
+        if add:
+            git(["add", "-f", "--ignore-errors", "--pathspec-from-file=-", "--pathspec-file-nul"], env=self.env,
+                cwd=self.root, input="\0".join(add).encode("utf-8", "surrogateescape"), check=False)
+            if not set(add) <= prot.paths:
+                prot.paths.update(add)
+                prot.save()
+
+    def _drop_unwanted(self, prot=None) -> None:
         """Take out of this snapshot what must not be in it: secrets (a project's .gitignore can
-        re-include them with `!`, overriding our exclude file) and files over the size cap."""
+        re-include them with `!`, overriding our exclude file) and files over the size cap. Files
+        under `oops protect` stay, up to their own larger cap."""
         last = self.last()
         base = last["tree"] if last else EMPTY_TREE
         r = git(["diff-index", "--cached", "--name-only", "-z", "--diff-filter=AM", "--no-renames", base],
                 env=self.env, check=False)
         names = [n for n in r.stdout.decode(errors="surrogateescape").split("\0") if n]
-        secrets = [n for n in names if is_secret(n)]
+        kept = {n for n in names if prot and prot.matches(n)}
+        secrets = [n for n in names if is_secret(n) and n not in kept]
         if secrets:
             staged = git(["ls-files", "-s", "-z", "--", *secrets], env=self.env, check=False).stdout
             shas = {e.split()[1].decode() for e in staged.split(b"\0") if e}
@@ -295,7 +334,7 @@ class Store:
             if n in secrets:
                 continue
             try:
-                if (self.root / n).stat().st_size > MAX_FILE_BYTES:
+                if (self.root / n).stat().st_size > (prot.max_bytes if n in kept else MAX_FILE_BYTES):
                     found.append(n)
             except OSError:
                 pass

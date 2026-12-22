@@ -287,6 +287,7 @@ def _plan(store: Store, turn: Turn, only: list | None = None) -> Plan:
                        if (path == ".gitignore" or path.endswith("/.gitignore")) and _unignores(store, ch)}
     # content the turn removed from one path: a created file with the same content was moved, not made
     moved_from = {ch.before[1] for ch in all_details.values() if ch.after == ABSENT and ch.before != ABSENT}
+    prot = store.protected()
     nows, premerged, todo = {}, {}, []
     # merges are independent git calls: run them side by side
     for path, ch in all_details.items():
@@ -311,7 +312,7 @@ def _plan(store: Store, turn: Turn, only: list | None = None) -> Plan:
         elif now == ch.before:
             p.already.append(path)
         elif now == ch.after:
-            why = _unsafe_delete(store, path, ch, changed_ignores, moved_from) if ch.before == ABSENT else None
+            why = _unsafe_delete(store, path, ch, changed_ignores, moved_from, prot) if ch.before == ABSENT else None
             if why:
                 p.conflicts[path] = why
             else:
@@ -396,11 +397,14 @@ def _unignores(store: Store, ch: Change) -> bool:
     return bool(old - new) or any(ln.startswith("!") for ln in new - old)
 
 
-def _unsafe_delete(store: Store, path: str, ch: Change, changed_ignores: set, moved_from: frozenset | set = frozenset()):
+def _unsafe_delete(store: Store, path: str, ch: Change, changed_ignores: set, moved_from: frozenset | set = frozenset(),
+                   prot=None):
     """Reasons not to delete a file the snapshots say the agent created. Snapshots skip ignored
     and oversized files, so "absent before" can also mean "there, but not captured"."""
     if store.was_too_big(path):
         return "was too big to snapshot, so its earlier version wasn't saved"
+    if prot and path in prot.paths and prot.since(path) > ch.since:  # in a snapshot only because it is protected
+        return "became protected (`oops protect`) during this turn, so its earlier version wasn't saved"
     try:
         st = os.lstat(store.root / path)
     except OSError:
@@ -468,6 +472,8 @@ def apply(store: Store, p: Plan, force: bool = False) -> dict:
     if p.turn.step:
         base["undoes_step"] = p.turn.step
     result = {"restored": [], "merged": [], "deleted": [], "skipped": {}, "kept": {}}
+    prot = store.protected()
+    private = (lambda path: prot.matches(path)) if prot else (lambda path: False)
     with store.lock():
         # read the old contents under the lock: maintain() briefly stops borrowing the project's
         # objects while it checks the store is self-contained, and does that under this lock
@@ -513,7 +519,7 @@ def apply(store: Store, p: Plan, force: bool = False) -> dict:
                 result["skipped"][path] = "outside the project through a symlink"
                 continue
             try:
-                _write(root / path, mode, blobs[sha])
+                _write(root / path, mode, blobs[sha], private(path))
                 result["restored"].append(path)
             except OSError as e:
                 result["skipped"][path] = str(e)
@@ -522,7 +528,7 @@ def apply(store: Store, p: Plan, force: bool = False) -> dict:
                 result["skipped"][path] = "outside the project through a symlink"
                 continue
             try:
-                _write(root / path, m.mode, m.data)
+                _write(root / path, m.mode, m.data, private(path))
                 result["merged"].append(path)
             except OSError as e:
                 result["skipped"][path] = str(e)
@@ -544,7 +550,8 @@ def _tree_entries(store: Store, tree: str, paths: list) -> dict:
     return out
 
 
-def _write(full: Path, mode: str, data: bytes) -> None:
+def _write(full: Path, mode: str, data: bytes, private: bool = False) -> None:
+    """private: a file under `oops protect` (a secret, a database) comes back readable by you only."""
     full.parent.mkdir(parents=True, exist_ok=True)
     if full.is_symlink() or (full.exists() and not full.is_dir()):
         full.unlink()
@@ -561,6 +568,7 @@ def _write(full: Path, mode: str, data: bytes) -> None:
             if sys.platform != "win32":  # no executable bit there (and no os.fchmod before Python 3.13)
                 umask = os.umask(0)
                 os.umask(umask)
+                umask |= 0o077 if private else 0
                 os.fchmod(f.fileno(), (0o777 if mode == "100755" else 0o666) & ~umask)
         os.replace(tmp, full)
     except BaseException:
