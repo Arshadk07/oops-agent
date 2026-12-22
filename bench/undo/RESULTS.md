@@ -9,7 +9,7 @@ pip install -e .
 python bench/undo/run.py --tool all --results bench/undo/RESULTS.md
 ```
 
-on the code of oops 0.2.0 (before its release). The tables below are written by that command; nothing in them is edited by hand, and no scenario is left out. The `oops` column was also run on Linux (Python 3.13, git 2.47.3, in a container) with the same result for every scenario, and CI runs it on every change.
+on oops 0.3.0. The tables below are written by that command; nothing in them is edited by hand, and no scenario is left out. The `oops` column was also run on Linux (Python 3.13, git 2.47.3, in a container) with the same result for every scenario, and CI runs it on every change.
 
 Read the baselines for what they are. `git-checkout` and `git-stash` are the commands people reach for when no tool was watching; they know nothing about the turn. `git-checkpoint` is a whole-project copy taken when the turn starts and put back on undo, which is how checkpoint and rewind features usually work; it is written here in plain git and is not any product. No third-party undo tool has been run: adapters for them are welcome ([README.md](README.md#adding-a-tool)).
 
@@ -17,7 +17,7 @@ Read the baselines for what they are. `git-checkout` and `git-stash` are the com
 
 Versions:
 
-- `oops`: oops (per-tool-call snapshots, undo keeps what changed since). oops 0.2.0, Python 3.14.7, Darwin arm64. Driven with git version 2.54.0 (Apple Git-157).
+- `oops`: oops (per-tool-call snapshots, undo keeps what changed since). oops 0.3.0, Python 3.14.7, Darwin arm64. Driven with git version 2.54.0 (Apple Git-157).
 - `git-checkpoint`: copy of the project at the start of the turn, put back whole on undo. git version 2.54.0 (Apple Git-157), Python 3.14.7, Darwin arm64.
 - `git-stash`: `git stash -u` (shelve everything uncommitted), redo = `git stash pop`. git version 2.54.0 (Apple Git-157), Python 3.14.7, Darwin arm64.
 - `git-checkout`: `git checkout -- . && git clean -fd` (throw away everything uncommitted). git version 2.54.0 (Apple Git-157), Python 3.14.7, Darwin arm64.

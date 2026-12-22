@@ -2,6 +2,7 @@
 
 ## 0.3.0
 
+- Windows (experimental): files git reads are written with Unix line endings, and read-only files can be deleted. Some tests still fail there.
 - `oops protect PATTERN...`: opt-in snapshots of files oops otherwise skips (files git ignores, secrets like `.env`, local `*.db`/`*.sqlite`), so an agent's `rm -rf` or `git clean -fdx` of them can be undone. Per project; patterns are `.gitignore`-style and live in the store folder, not the repo. `oops protect --list` shows them, `oops status` too. Nothing is protected by default.
 - Protected files use the same planner and apply as every other file: merge with your later edits, `oops redo`, and an undo still never removes what its own first snapshot didn't save. A file that became protected during a tool call is kept, never deleted, by that turn's undo.
 - Protected copies are stored unencrypted in the private store (folder `0700`; object files are now created readable by their owner only) and a restored protected file comes back `0600`. `oops protect --remove PATTERN` rewrites every snapshot without those files, prunes the store and verifies the contents are gone. `oops diff` and `oops blame` never print a protected file's contents.
@@ -11,14 +12,14 @@
 - `oops guard check 'COMMAND'` shows what guard would do with a command, without running it.
 - Hook speed is unchanged with both features off (measured with `bench/speed.py` at 2,000 files, which now takes `--agent` and `--guard`).
 
-## 0.2.0
+## 0.2.0 (not published to PyPI; everything here ships in 0.3.0)
 
 - Line-level undo for text files you edited after the turn: hunks only the agent touched are taken back, and where your edits overlap or touch the agent's, your version stays. The plan lists such files as `merge  path  (undid N agent hunks; kept M you also edited)`. A file where every agent hunk overlaps yours, binary and non-UTF-8 files stay `keep` as before. `--force` still puts the whole file back.
 - Each file is checked again just before it is written: if it changed after the plan was shown (while you read it or answered the prompt), it's left alone and reported as kept. `--force` overwrites as before.
 - `oops undo --dry-run` (also `oops --dry-run`): print the plan, change nothing, exit 0.
-- `oops setup --slash-command` adds `/oops` to Claude Code (`~/.claude/commands/oops.md`): the agent shows the plan and runs the undo only after you confirm in the chat. `oops setup --remove` takes it out. Not available for Codex, which has no custom slash commands.
+- `oops setup --slash-command` adds `/oops` to Claude Code (`~/.claude/commands/oops.md`): the agent shows the plan and runs the undo only after you confirm in the chat. `oops setup --remove` takes it out. Claude Code only for now.
 - An undo that runs inside an agent's tool call (`/oops`, or `oops` in a terminal during a long command) no longer counts as that turn's change, so `oops` afterwards doesn't take it back like a redo.
-- Windows: restores no longer call `os.fchmod` (missing there before Python 3.13), and output that a Windows pipe can't encode is replaced instead of crashing. A Windows job (Python 3.12) runs the tests in CI.
+- Windows: restores no longer call `os.fchmod` (missing there before Python 3.13), and output that a Windows pipe can't encode is replaced instead of crashing. A Windows job (Python 3.12) runs the tests in CI; it is experimental and does not fail the run.
 - Cursor, Gemini CLI and GitHub Copilot CLI: `oops setup` finds and connects them (`oops setup cursor|gemini|copilot`, `--remove`), from each agent's hook documentation. Cursor's own runs of `~/.claude/settings.json` hooks are recorded once.
 - `oops blame PATH`: for each line, the turn and step that last wrote it, or that you did, or that it predates oops (`--json` too).
 - During an edit tool call (Claude Code's Edit/Write/MultiEdit/NotebookEdit, Gemini CLI's write_file/replace), only the file the tool names is counted as the agent's change, so a file you save while the agent waits at a permission prompt stays yours. `oops blame` follows the same rule.

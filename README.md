@@ -4,7 +4,7 @@
 
 Works with **Codex CLI** and **Claude Code**, and through their documented hooks with **Cursor**, **Gemini CLI** and **GitHub Copilot CLI** ([agents](#agents)). Local, free, no API key, no service to run.
 
-![oops restoring a folder an agent deleted](docs/demo.gif)
+![oops restoring a folder an agent deleted](https://raw.githubusercontent.com/Arshadk07/oops-agent/main/docs/demo.gif)
 
 <sub>The agent turn in this recording is scripted ([docs/demo_agent.py](docs/demo_agent.py)) so it's reproducible; `README.md` staying modified is the user's own uncommitted note, left alone. Live runs with the real CLIs are under [Tested with](#tested-with).</sub>
 
@@ -58,7 +58,7 @@ oops redo          # changed your mind? brings the agent's version back
 oops setup --slash-command   # adds /oops to Claude Code (~/.claude/commands/oops.md)
 ```
 
-Type `/oops` in a new session: the agent shows the plan (`oops undo --dry-run`) and only runs the undo after you say yes. Codex has no custom slash commands, so there it's `oops` in a terminal.
+Type `/oops` in a new session: the agent shows the plan (`oops undo --dry-run`) and only runs the undo after you say yes. In the other agents, run `oops` in a terminal.
 
 **Try it safely first** (one minute, in a throwaway repo):
 
@@ -131,7 +131,7 @@ oops guard check 'git push --force origin main'   # what would guard do with thi
 oops guard status              # on or off, and what it does in each agent
 ```
 
-It asks before: `git push` with `--force`, `-f`, `--force-with-lease`, `--mirror`, `--delete` or a `+ref`/`:ref`; `git clean` with `-x` or `-X` (ignored files); `git stash drop` and `clear`; `rm`, `rmdir`, `mv` and `find -delete` on paths outside the project, on the whole project, or on `.git`; `DROP TABLE`, `DROP DATABASE`, `DROP SCHEMA` and `TRUNCATE` given to `psql`, `mysql`, `mariadb` or `sqlite3`, and `dropdb`; `terraform`/`tofu`/`terragrunt`/`pulumi` `destroy`; `kubectl delete` and `helm uninstall`; `docker volume rm`/`prune`, `docker system prune` and `compose down -v`; `dd of=/dev/...`, `mkfs` and `wipefs -a`; and the agent itself running `oops guard off` or `oops setup --remove`.
+It asks before: `git push` with `--force`, `-f`, `--force-with-lease`, `--mirror`, `--delete` or a `+ref`/`:ref`; `git clean` with `-x` or `-X` (ignored files); `git stash drop` and `clear`; `rm`, `rmdir`, `mv` and `find -delete` on paths outside the project (temp folders excepted), on the whole project, or on `.git`; `DROP TABLE`, `DROP DATABASE`, `DROP SCHEMA` and `TRUNCATE` given to `psql`, `mysql`, `mariadb` or `sqlite3`, and `dropdb`; `terraform`/`tofu`/`terragrunt`/`pulumi` `destroy`; `kubectl delete` and `helm uninstall`; `docker volume rm`/`prune`, `docker system prune` and `compose down -v`; `dd of=/dev/...`, `mkfs` and `wipefs -a`; and the agent itself running `oops guard off` or `oops setup --remove`.
 
 It does not ask for what oops can undo or what changes nothing: `rm -rf node_modules` or any delete inside the project, `git reset --hard`, a plain `git push`, `terraform plan`, `--dry-run`, or `echo "git push --force"`.
 
@@ -158,7 +158,7 @@ It does not ask for what oops can undo or what changes nothing: `rm -rf node_mod
 
 ### How it compares
 
-Plenty of tools snapshot an agent's work; that part isn't new. What `oops` adds is **attribution per tool call plus a line-level merge**: it takes back what the agent did in a turn, across every agent you use, while your own edits survive, even edits in the same file.
+Plenty of tools snapshot an agent's work; that part isn't new. What `oops` is built around is **attribution per tool call plus a line-level merge**: it takes back what the agent did in a turn, in five agents, while your own edits survive, even edits in the same file.
 
 | | Shell changes (`rm -rf`) | Your edits since the agent | Scope |
 |---|---|---|---|
@@ -173,7 +173,7 @@ Already use [jj](https://github.com/jj-vcs/jj)? It snapshots your working copy w
 
 ## How it works
 
-Full design, with the formal model, the properties the tests check, and benchmarks up to 100,000 files: **[the oops paper (PDF, 4 pages)](docs/oops-paper.pdf)**.
+The original design, with the formal model and the properties the tests check: **[the oops paper (PDF, 4 pages)](docs/oops-paper.pdf)**. It describes 0.1; the numbers, agents and limits on this page are the current ones.
 
 ```
 your prompt ─▶ snapshot ─▶ agent tool call ─▶ snapshot ─▶ ... ─▶ turn ends
@@ -213,7 +213,7 @@ With nothing protected and guard off (the defaults), both features cost one file
 
 | | PASS | Partial | Lost, recoverable | Lost for good | Redo works |
 |---|---:|---:|---:|---:|---:|
-| **`oops`** 0.2.0 | 30 | 4 | 3 | 3 | 40 of 40 |
+| **`oops`** 0.3.0 | 30 | 4 | 3 | 3 | 40 of 40 |
 | Copy of the project at turn start, put back whole (`git-checkpoint`) | 20 | 0 | 16 | 2 | 38 of 38 |
 | `git stash -u` | 9 | 0 | 21 | 8 | 37 of 38 |
 | `git checkout -- . && git clean -fd` | 10 | 0 | 1 | 27 | none |
@@ -252,7 +252,7 @@ Be clear about this before you rely on it:
 
 ## Safety
 
-- Hooks never block or fail the agent: any problem is written to stderr and `errors.log`, and the tool call goes ahead.
+- Hooks never block or fail the agent: any problem is written to stderr and `errors.log`, and the tool call goes ahead. The one exception is `oops guard`, off by default, which makes the agent ask you first.
 - `setup --write` backs up the config, validates the result (TOML/JSON) before writing, and `setup --remove` takes out exactly what it added.
 - Restores never follow a symlink out of the project.
 - Snapshots older than 7 days are pruned daily (`oops maintain --days N`).
@@ -263,7 +263,7 @@ Be clear about this before you rely on it:
 - Codex CLI 0.160.1 and Claude Code 2.1.353 (live runs: the agent deleted a folder and rewrote a file; `oops` restored both while an uncommitted edit stayed intact)
 - Cursor, Gemini CLI and Copilot CLI: built from their hook documentation (December 2026) and tested by replaying the payloads it shows; no live runs yet
 - `oops guard`: the answers for Claude Code and Copilot CLI are built from their hook documentation and tested by replaying payloads; no live runs yet
-- macOS (live runs) and Linux (CI), Python 3.10 to 3.13. Windows: the test suite runs in CI (Python 3.12) from 0.2.0; no live runs yet.
+- macOS (live runs) and Linux (CI), Python 3.10 to 3.13. Windows is experimental: its CI job (Python 3.12) is non-blocking and some tests still fail there; no live runs yet.
 
 ## Uninstall
 

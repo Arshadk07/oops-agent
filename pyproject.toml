@@ -24,7 +24,6 @@ classifiers = [
   "Topic :: Software Development :: Version Control :: Git",
   "Operating System :: MacOS",
   "Operating System :: POSIX :: Linux",
-  "Operating System :: Microsoft :: Windows",
 ]
 dependencies = []
 

@@ -10,9 +10,9 @@ Bug reports and pull requests are welcome.
 
 ```sh
 git clone https://github.com/Arshadk07/oops-agent && cd oops-agent
-python -m venv .venv && .venv/bin/pip install -e . pytest
+python -m venv .venv && .venv/bin/pip install -e . pytest ruff
 .venv/bin/python -m pytest -q
-ruff check src tests bench
+.venv/bin/ruff check src tests bench
 ```
 
 Tests never touch your real agent configs or snapshot store: `tests/conftest.py` points `HOME` and the store at temporary folders.
