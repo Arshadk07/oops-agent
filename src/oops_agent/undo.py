@@ -285,6 +285,8 @@ def _plan(store: Store, turn: Turn, only: list | None = None) -> Plan:
     all_details = details(store, turn)
     changed_ignores = {path for path, ch in all_details.items()
                        if (path == ".gitignore" or path.endswith("/.gitignore")) and _unignores(store, ch)}
+    # content the turn removed from one path: a created file with the same content was moved, not made
+    moved_from = {ch.before[1] for ch in all_details.values() if ch.after == ABSENT and ch.before != ABSENT}
     nows, premerged, todo = {}, {}, []
     # merges are independent git calls: run them side by side
     for path, ch in all_details.items():
@@ -309,7 +311,7 @@ def _plan(store: Store, turn: Turn, only: list | None = None) -> Plan:
         elif now == ch.before:
             p.already.append(path)
         elif now == ch.after:
-            why = _unsafe_delete(store, path, ch, changed_ignores) if ch.before == ABSENT else None
+            why = _unsafe_delete(store, path, ch, changed_ignores, moved_from) if ch.before == ABSENT else None
             if why:
                 p.conflicts[path] = why
             else:
@@ -394,7 +396,7 @@ def _unignores(store: Store, ch: Change) -> bool:
     return bool(old - new) or any(ln.startswith("!") for ln in new - old)
 
 
-def _unsafe_delete(store: Store, path: str, ch: Change, changed_ignores: set):
+def _unsafe_delete(store: Store, path: str, ch: Change, changed_ignores: set, moved_from: frozenset | set = frozenset()):
     """Reasons not to delete a file the snapshots say the agent created. Snapshots skip ignored
     and oversized files, so "absent before" can also mean "there, but not captured"."""
     if store.was_too_big(path):
@@ -405,7 +407,7 @@ def _unsafe_delete(store: Store, path: str, ch: Change, changed_ignores: set):
         return None
     if st.st_ctime < ch.since - 1:
         return "was here before this turn (hidden from snapshots then)"
-    if st.st_mtime < ch.since - 1:  # a move keeps the old modified time; a file the agent wrote has a new one
+    if st.st_mtime < ch.since - 1 and ch.after[1] not in moved_from:  # a move keeps the old modified time; a file the agent wrote has a new one
         return "looks moved in from a file oops doesn't snapshot (ignored or secret), so deleting it could lose it"
     for ig in changed_ignores:
         folder = ig[: -len(".gitignore")]

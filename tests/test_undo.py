@@ -117,9 +117,9 @@ def test_a_created_file_with_an_old_modified_time_was_moved_in_and_is_kept(proje
     def move():
         os.rename(hidden, project / "data.json")
 
-    agent.prompt("tidy")
     with open(project / ".git" / "info" / "exclude", "a") as f:
-        f.write("local.json\n")
+        f.write("local.json\n")  # ignored before the turn starts, so no snapshot ever holds it
+    agent.prompt("tidy")
     agent.tool(move)
     agent.stop()
 
@@ -128,6 +128,27 @@ def test_a_created_file_with_an_old_modified_time_was_moved_in_and_is_kept(proje
     assert "data.json" in p.conflicts and "data.json" not in p.restore
     undo.apply(store, p)
     assert (project / "data.json").read_text() == '{"mine": true}\n'
+
+
+def test_a_folder_the_agent_moved_goes_back_and_the_moved_copies_are_removed(project, agent):
+    src = project / "lib"
+    src.mkdir()
+    for name in ("a.py", "b.py"):
+        f = src / name
+        f.write_text("# %s\n" % name)
+        old = os.stat(f).st_mtime - 3600  # an old file keeps its modified time through a move
+        os.utime(f, (old, old))
+
+    agent.prompt("rename lib to core")
+    agent.tool(lambda: os.rename(src, project / "core"))
+    agent.stop()
+
+    store, turn = last_turn(project)
+    p = undo.plan(store, turn)
+    assert not p.conflicts
+    undo.apply(store, p)
+    assert (src / "a.py").read_text() == "# a.py\n" and (src / "b.py").exists()
+    assert not (project / "core").exists()
 
 
 def test_a_file_you_edited_after_the_turn_is_kept_not_overwritten(project, agent):
