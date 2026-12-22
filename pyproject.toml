@@ -51,6 +51,7 @@ ignore = ["UP031"]  # %-formatting is used deliberately for CLI lines
 
 [tool.ruff.lint.per-file-ignores]
 "src/oops_agent/hook.py" = ["BLE001"]  # a hook must never crash the agent
+"src/oops_agent/guard.py" = ["BLE001"]  # nor may the guard's check: any failure is "no opinion"
 "tests/*" = ["BLE001"]
 
 [tool.pytest.ini_options]

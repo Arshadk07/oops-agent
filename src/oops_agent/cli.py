@@ -6,7 +6,7 @@ import sys
 import time
 
 from . import __version__, blame, hook, install, protect, undo
-from .store import Store, StoreError, git, is_secret, project_root
+from .store import Store, StoreError, git, home, is_secret, project_root
 
 USE_COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
 
@@ -266,6 +266,8 @@ def cmd_status(args) -> int:
         print("%-7s hooks %s" % (agent, c("installed", "32") if hooks[agent] else c("not installed", "33")))
     if install.command_installed():
         print("claude  /oops command installed")
+    if (home() / "guard").exists():
+        print("guard   on: Claude Code and Copilot CLI ask before commands oops can't undo (`oops guard status`)")
     root = project_root(os.getcwd())
     if root is None:
         print("(run inside a git project to see its snapshots)")
@@ -372,7 +374,52 @@ def unprotect(store: Store, patterns: list) -> int:
     return 0
 
 
+# How each agent's hooks can (or can't) make it ask you: see GUARD_SHELLS in hook.py for the docs.
+GUARD_SUPPORT = {
+    hook.CLAUDE: (True, "asks (in `claude -p`, where nobody can answer, Claude Code denies instead)"),
+    hook.COPILOT: (True, "asks (in autopilot mode, where nobody can answer, Copilot CLI denies instead)"),
+    hook.CODEX: (False, "no effect: Codex hooks can only deny; \"ask\" is parsed but not supported yet"),
+    hook.CURSOR: (False, "no effect: Cursor doesn't enforce \"ask\" from preToolUse hooks"),
+    hook.GEMINI: (False, "no effect: Gemini CLI's BeforeTool hooks can only allow or deny"),
+}
+
+
+def cmd_guard(args) -> int:
+    flag = home() / "guard"
+    if args.action == "check":
+        if not args.command:
+            sys.exit("oops: give the command to check, quoted: oops guard check 'git push --force'")
+        from .guard import check
+        why = check(" ".join(args.command), os.getcwd())
+        print("ask: %s" % why if why else "no question: guard would let this run as usual")
+        return 0
+    if args.action == "on":
+        flag.parent.mkdir(parents=True, exist_ok=True)
+        flag.write_text("on\n")
+    elif args.action == "off":
+        flag.unlink(missing_ok=True)
+    on = flag.exists()
+    print("guard %s%s" % ("on" if on else "off", ": the agent asks you before a shell command oops can't undo "
+                                                "(forced pushes, DROP TABLE, rm outside the project, ...)" if on
+          else " (turn it on: oops guard on)"))
+    hooks = install.installed()
+    for agent in hook.AGENTS:
+        works, note = GUARD_SUPPORT[agent]
+        missing = "" if hooks[agent] or not works else " · hooks not installed: oops setup"
+        print("  %-7s %s%s" % (agent, note, missing))
+    return 0
+
+
 def cmd_setup(args) -> int:
+    code = setup_agents(args)
+    if args.guard and not args.remove and code == 0:
+        cmd_guard(argparse.Namespace(action="on", command=[]))
+    if args.remove and args.agent is None:
+        (home() / "guard").unlink(missing_ok=True)
+    return code
+
+
+def setup_agents(args) -> int:
     if args.agent is None:  # `oops setup`: every agent found on this machine, written with a backup
         agents = install.detect()
         if not agents:
@@ -389,7 +436,7 @@ def cmd_setup(args) -> int:
                 print("  oops: %s" % e, file=sys.stderr)
                 code = 1
         return code
-    if not args.write and not args.remove and not args.slash_command:
+    if not args.write and not args.remove and not args.slash_command and not args.guard:
         print(install.printed(args.agent))
         print("\n(or run `oops setup %s --write` to add these for you, with a backup)" % args.agent)
         return 0
@@ -474,6 +521,11 @@ def main(argv=None) -> int:
     p.add_argument("--remove", action="store_true", help="take oops's hooks (and /oops) out again")
     p.add_argument("--slash-command", action="store_true",
                    help="also add /oops to Claude Code, to undo from the chat (asks you before changing files)")
+    p.add_argument("--guard", action="store_true",
+                   help="also turn on `oops guard`: ask before commands oops can't undo")
+    p = sub.add_parser("guard", help="make the agent ask before commands oops can't undo (opt-in)")
+    p.add_argument("action", nargs="?", choices=("on", "off", "status", "check"), default="status")
+    p.add_argument("command", nargs="*", help="for `check`: the shell command to try, quoted")
     p = sub.add_parser("snapshot", help="take a snapshot now")
     p.add_argument("--cwd", help=argparse.SUPPRESS)
     p.add_argument("--event", default="manual", help=argparse.SUPPRESS)
@@ -505,5 +557,5 @@ def main(argv=None) -> int:
 
 def dispatch(args) -> int:
     return {"redo": lambda a: cmd_undo(a, redo=True), "list": cmd_list, "diff": cmd_diff, "status": cmd_status,
-            "setup": cmd_setup, "protect": cmd_protect, "snapshot": cmd_snapshot,
+            "setup": cmd_setup, "protect": cmd_protect, "guard": cmd_guard, "snapshot": cmd_snapshot,
             "maintain": cmd_maintain, "blame": cmd_blame}[args.cmd](args)

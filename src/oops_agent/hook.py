@@ -1,8 +1,9 @@
 """What runs inside the agent: one snapshot per hook event, never in the agent's way.
 
 A hook that fails or blocks would break the agent, so every path here ends in exit code 0 with
-nothing on stdout (except where an agent requires an answer: see RESPONSES). Problems go to stderr
-and to the store's errors.log.
+nothing on stdout (except where an agent requires an answer: see RESPONSES; and, only with
+`oops guard` on, the answer that makes the agent ask you first: see guard_answer). Problems go to
+stderr and to the store's errors.log.
 
 Codex and Claude Code send what this module was written for. Cursor, Gemini CLI and Copilot CLI
 name their events and fields differently; adapt() turns their payloads into the same shape.
@@ -15,7 +16,7 @@ import sys
 import time
 from pathlib import Path
 
-from .store import Store, StoreError, project_root
+from .store import Store, StoreError, home, project_root
 
 CLAUDE, CODEX = "claude", "codex"
 CURSOR, GEMINI, COPILOT = "cursor", "gemini", "copilot"
@@ -36,6 +37,14 @@ NATIVE_EVENTS = {
 # when preToolUse's answer isn't JSON matching its schema; "ask" is valid there and, per its docs,
 # not enforced for preToolUse, so it neither blocks nor approves anything ("allow" might approve).
 RESPONSES = {(CURSOR, "preToolUse"): {"permission": "ask"}, (CURSOR, "beforeSubmitPrompt"): {"continue": True}}
+# `oops guard`: the agents whose documentation gives a pre-tool hook a way to make the agent ask the
+# user, and the name of their shell tool. Claude Code: hookSpecificOutput.permissionDecision "ask"
+# (https://code.claude.com/docs/en/hooks, "PreToolUse decision control"). Copilot CLI: permissionDecision
+# "ask" (https://docs.github.com/en/copilot/reference/hooks-reference, "preToolUse decision control").
+# Not the others, by their own docs: Codex parses "ask" but fails the hook and runs the tool
+# (https://developers.openai.com/codex/hooks), Cursor does not enforce "ask" for preToolUse
+# (https://cursor.com/docs/agent/hooks), Gemini CLI's BeforeTool has only allow and deny.
+GUARD_SHELLS = {(CLAUDE, "PreToolUse"): "Bash", (COPILOT, "preToolUse"): "bash"}
 # Agents that name each turn; the others' turns are counted from the prompts in each session.
 NAMED_TURNS = (CODEX, CURSOR)
 PROMPT_CHARS = 100
@@ -201,6 +210,32 @@ def _spawn(args: list) -> None:
         pass
 
 
+def guard_answer(event_name: str, agent: str, payload: dict) -> dict | None:
+    """With `oops guard` on: the answer that makes the agent ask you before it runs a shell command
+    oops could not undo. None (no opinion, the call goes ahead as usual) for everything else, and
+    whenever anything here goes wrong. It never denies."""
+    shell = GUARD_SHELLS.get((agent, event_name))
+    if shell is None or "cursor_version" in payload:  # Cursor running Claude Code's hooks: not its format
+        return None
+    try:
+        if not (home() / "guard").exists():
+            return None
+        args = payload.get("tool_input") if agent == CLAUDE else payload.get("toolArgs")
+        if isinstance(args, str):
+            args = json.loads(args)
+        if (payload.get("tool_name") or payload.get("toolName")) != shell or not isinstance(args.get("command"), str):
+            return None
+        from .guard import check
+        why = check(args["command"], payload.get("cwd") or os.getcwd())
+        if not why:
+            return None
+        answer = {"permissionDecision": "ask",
+                  "permissionDecisionReason": "oops guard: %s. Run it? (`oops guard off` stops these questions)" % why}
+        return {"hookSpecificOutput": {"hookEventName": event_name, **answer}} if agent == CLAUDE else answer
+    except Exception:
+        return None
+
+
 def run(event_name: str, agent: str, stream=None) -> int:
     payload = read_payload(stream or sys.stdin)
     try:
@@ -210,8 +245,9 @@ def run(event_name: str, agent: str, stream=None) -> int:
     except Exception as e:  # never break the agent
         _warn(payload, "oops: unexpected error, snapshot skipped (%s: %s)" % (type(e).__name__, e))
     finally:
-        if (agent, event_name) in RESPONSES:
-            print(json.dumps(RESPONSES[(agent, event_name)]))
+        answer = guard_answer(event_name, agent, payload) or RESPONSES.get((agent, event_name))
+        if answer:
+            print(json.dumps(answer))
     return 0
 
 
