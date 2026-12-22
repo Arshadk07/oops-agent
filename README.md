@@ -173,7 +173,7 @@ Already use [jj](https://github.com/jj-vcs/jj)? It snapshots your working copy w
 
 ## How it works
 
-The original design, with the formal model and the properties the tests check: **[the oops paper (PDF, 4 pages)](docs/oops-paper.pdf)**. It describes 0.1; the numbers, agents and limits on this page are the current ones.
+The design, with the formal model, the merge, the properties the tests check and the benchmark: **[the oops paper (PDF, 5 pages)](docs/oops-paper.pdf)**, updated for 0.3.0.
 
 ```
 your prompt ─▶ snapshot ─▶ agent tool call ─▶ snapshot ─▶ ... ─▶ turn ends
