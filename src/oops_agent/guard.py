@@ -53,10 +53,21 @@ def tokens(text: str) -> list:
                 word = (word or "") + text[i + 1:i + 2]
             i += 2
         elif c == "'":
-            j = text.find("'", i + 1)
-            if j < 0:
-                raise Unparsed
-            word = (word or "").removesuffix("$") + text[i + 1:j]  # $'...' is a quoted string too
+            if word is not None and word.endswith("$"):  # $'...': a quoted string where \' doesn't end it
+                j, buf = i + 1, ""
+                while j < n and text[j] != "'":
+                    if text[j] == "\\" and j + 1 < n:
+                        j += 1
+                    buf += text[j]
+                    j += 1
+                if j >= n:
+                    raise Unparsed
+                word = word[:-1] + buf
+            else:
+                j = text.find("'", i + 1)
+                if j < 0:
+                    raise Unparsed
+                word = (word or "") + text[i + 1:j]
             i = j + 1
         elif c == '"':
             word = (word or "").removesuffix("$")  # and so is $"..."
@@ -131,7 +142,13 @@ def substitutions(quoted: str) -> list:
         elif quoted.startswith("$(", i):
             depth, j = 1, i + 2
             while j < len(quoted) and depth:
-                depth += {"(": 1, ")": -1}.get(quoted[j], 0)
+                if quoted[j] == "\\":
+                    j += 1
+                elif quoted[j] == "'":  # a ) inside quotes doesn't close the substitution
+                    k = quoted.find("'", j + 1)
+                    j = len(quoted) - 1 if k < 0 else k
+                else:
+                    depth += {"(": 1, ")": -1}.get(quoted[j], 0)
                 j += 1
             out.append(quoted[i + 2:j - 1] if not depth else quoted[i + 2:])
             i = j
@@ -392,9 +409,13 @@ def _wipefs(ctx: Context, cmd: Command, argv: list):
 def _oops(ctx: Context, cmd: Command, argv: list):
     """The agent switching off what you switched on is not its call to make alone."""
     args = argv[1:]
-    if os.path.basename(argv[0]) != "oops":  # python -m oops_agent ...
-        args = args[args.index("oops_agent") + 1:] if "-m" in args and "oops_agent" in args else []
-    if args[:2] == ["guard", "off"] or (args[:1] == ["setup"] and "--remove" in args):
+    if os.path.basename(argv[0]) != "oops":  # python -m oops_agent ..., -moops_agent, oops_agent.cli
+        k = next((i for i, a in enumerate(args)
+                  if a.removeprefix("-m").split(".")[0] == "oops_agent"), None)
+        args = args[k + 1:] if k is not None else []
+    # the command line accepts shortened options (--rem), so match those too
+    removes = any(len(a) > 2 and "--remove".startswith(a.split("=")[0]) for a in args)
+    if args[:2] == ["guard", "off"] or (args[:1] == ["setup"] and removes):
         return "`oops %s` turns off oops's own safety net" % " ".join(args)
     return None
 

@@ -350,3 +350,18 @@ def test_guard_on_off_status_and_check(project, tmp_path, monkeypatch, capsys):
     assert oops(["guard", "check", "rm -rf node_modules"], project).stdout.startswith("no question")
     assert main(["setup", "--remove"]) == 0
     assert not (home() / "guard").exists() and "guard   on" not in oops(["status"], project).stdout
+
+
+@pytest.mark.parametrize("command, asks", [
+    ("rm -rf $'it\\'s' /", True),
+    ("echo \"$(echo ')'; git push --force)\"", True),
+    ("oops setup --rem codex", True),
+    ("python3 -moops_agent guard off", True),
+    ("python -m oops_agent.cli guard off", True),
+    ("oops guard status", False),
+    ("oops setup --guard", False),
+    ("echo $'hi'", False),
+])
+def test_quoting_and_shortened_forms_do_not_slip_past(tmp_path, command, asks):
+    from oops_agent.guard import check
+    assert bool(check(command, str(tmp_path), str(tmp_path))) == asks
