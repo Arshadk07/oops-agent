@@ -130,7 +130,7 @@ class Store:
             git(["config", k, v], env={"GIT_DIR": str(self.gitdir)})
         info = self.gitdir / "info"
         info.mkdir(exist_ok=True)
-        (info / "attributes").write_text(RAW_ATTRIBUTES)
+        (info / "attributes").write_text(RAW_ATTRIBUTES, newline="\n")
         (self.dir / "meta.json").write_text(json.dumps({"root": str(self.root), "created": time.time()}))
         self.state_dir.mkdir(exist_ok=True)
         return True
@@ -147,7 +147,7 @@ class Store:
         text = "\n".join(parts) + "\n"
         path = self.gitdir / "info" / "exclude"
         if not path.exists() or path.read_text() != text:
-            path.write_text(text)
+            path.write_text(text, newline="\n")
 
     def _project_gitdir(self) -> Path | None:
         r = git(["rev-parse", "--absolute-git-dir"], cwd=self.root, check=False)
@@ -176,7 +176,7 @@ class Store:
         if not (own / "index").exists() or list(own.glob("sharedindex.*")):
             return False  # split indexes don't copy cleanly
         (self.gitdir / "objects" / "info").mkdir(parents=True, exist_ok=True)
-        (self.gitdir / "objects" / "info" / "alternates").write_text(str(common / "objects") + "\n")
+        (self.gitdir / "objects" / "info" / "alternates").write_text(str(common / "objects") + "\n", newline="\n")
         shutil.copyfile(own / "index", self.index)
         self._clean_seeded_index()
         return True
@@ -192,7 +192,7 @@ class Store:
             for flag in ("--no-assume-unchanged", "--no-skip-worktree"):  # git applies only one per call
                 git(["update-index", flag, "-z", "--stdin"], env=self.env, input=paths)
         patterns = self.dir / "secret-patterns"
-        patterns.write_text("\n".join(SECRET_PATTERNS) + "\n")
+        patterns.write_text("\n".join(SECRET_PATTERNS) + "\n", newline="\n")
         secret = git(["ls-files", "-c", "-i", "-z", "--exclude-from=%s" % patterns], env=self.env).stdout
         if secret.strip(b"\0"):
             git(["rm", "-q", "--cached", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"],
@@ -239,7 +239,7 @@ class Store:
             return
         refs.mkdir(parents=True, exist_ok=True)
         tmp = refs / ("%d.lock" % n)
-        tmp.write_text(sha + "\n")
+        tmp.write_text(sha + "\n", newline="\n")
         os.replace(tmp, refs / str(n))
 
     def _clear_stale_git_lock(self) -> None:
@@ -417,7 +417,7 @@ class Store:
                 alt.unlink()
                 ok = git(["fsck", "--connectivity-only", "--no-dangling"], env=env, check=False)
                 if ok.returncode != 0:
-                    alt.write_text(saved)  # something still needs the project's objects; keep borrowing
+                    alt.write_text(saved, newline="\n")  # something still needs the project's objects; keep borrowing
                     notes.append("still reading some objects from the project's git")
                 else:
                     notes.append("snapshots are self-contained")
