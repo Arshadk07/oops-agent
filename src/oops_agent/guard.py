@@ -53,7 +53,8 @@ def tokens(text: str) -> list:
                 word = (word or "") + text[i + 1:i + 2]
             i += 2
         elif c == "'":
-            if word is not None and word.endswith("$"):  # $'...': a quoted string where \' doesn't end it
+            # $'...': a quoted string where \' doesn't end it (the $ must be a bare one, right before)
+            if word is not None and word.endswith("$") and text[i - 1:i] == "$" and text[max(i - 2, 0):i - 1] not in ("\\", "$"):
                 j, buf = i + 1, ""
                 while j < n and text[j] != "'":
                     if text[j] == "\\" and j + 1 < n:
