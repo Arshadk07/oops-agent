@@ -7,7 +7,7 @@ agent shows its own confirmation prompt. Guard never denies anything, and a comm
 parse gets no opinion: the tool call goes ahead exactly as if guard were off.
 
 The command is read, never run: check() only splits it the way a shell would (quotes, `&&`, `;`,
-pipes, `$(...)`, heredocs, `sudo`/`env` prefixes, `bash -c '...'`) and looks at the words.
+pipes, `$(...)` and backticks (also inside double quotes), heredocs, `sudo`/`env` prefixes, `bash -c '...'`) and looks at the words.
 """
 import os
 import re
@@ -55,9 +55,10 @@ def tokens(text: str) -> list:
             j = text.find("'", i + 1)
             if j < 0:
                 raise Unparsed
-            word = (word or "") + text[i + 1:j]
+            word = (word or "").removesuffix("$") + text[i + 1:j]  # $'...' is a quoted string too
             i = j + 1
         elif c == '"':
+            word = (word or "").removesuffix("$")  # and so is $"..."
             j, buf = i + 1, ""
             while j < n and text[j] != '"':
                 if text[j] == "\\" and text[j + 1:j + 2] in ('"', "\\", "$", "`", "\n"):
@@ -68,6 +69,7 @@ def tokens(text: str) -> list:
                     j += 1
             if j >= n:
                 raise Unparsed
+            out += [("sub", s) for s in substitutions(text[i + 1:j])]  # "$(cmd)" still runs cmd
             word = (word or "") + buf
             i = j + 1
         elif c in " \t\r":
@@ -119,8 +121,32 @@ def tokens(text: str) -> list:
     return out
 
 
+def substitutions(quoted: str) -> list:
+    """The commands inside the $(...) and `...` of a double-quoted string."""
+    out, i = [], 0
+    while i < len(quoted):
+        if quoted[i] == "\\":
+            i += 2
+        elif quoted.startswith("$(", i):
+            depth, j = 1, i + 2
+            while j < len(quoted) and depth:
+                depth += {"(": 1, ")": -1}.get(quoted[j], 0)
+                j += 1
+            out.append(quoted[i + 2:j - 1] if not depth else quoted[i + 2:])
+            i = j
+        elif quoted[i] == "`":
+            j = quoted.find("`", i + 1)
+            j = len(quoted) if j < 0 else j
+            out.append(quoted[i + 1:j])
+            i = j + 1
+        else:
+            i += 1
+    return out
+
+
 class Command:
     def __init__(self, feed=None):
+        self.subs: list = []  # command substitutions found inside its double-quoted words
         self.argv: list = []
         self.input: list = []  # heredocs and here-strings: text the command reads
         self.out: list = []  # files its output is redirected to
@@ -142,6 +168,8 @@ def commands(text: str) -> list:
             cur.argv.append(val)
         elif kind == "doc":
             cur.input.append(val)
+        elif kind == "sub":
+            cur.subs.append(val)
         elif val in REDIRECTS:
             if k + 1 < len(toks) and toks[k + 1][0] == "w":
                 k += 1
@@ -151,7 +179,7 @@ def commands(text: str) -> list:
             cur = Command(feed=cur if val in ("|", "|&") else None)
         k += 1
     out.append(cur)
-    return [c for c in out if c.argv or c.out]
+    return [c for c in out if c.argv or c.out or c.subs]
 
 
 def unwrap(argv: list) -> list:
@@ -360,18 +388,34 @@ def _wipefs(ctx: Context, cmd: Command, argv: list):
     return "`wipefs` erases a disk's filesystem signatures" if has(argv[1:], "a", "--all") else None
 
 
+def _oops(ctx: Context, cmd: Command, argv: list):
+    """The agent switching off what you switched on is not its call to make alone."""
+    args = argv[1:]
+    if os.path.basename(argv[0]) != "oops":  # python -m oops_agent ...
+        args = args[args.index("oops_agent") + 1:] if "-m" in args and "oops_agent" in args else []
+    if args[:2] == ["guard", "off"] or (args[:1] == ["setup"] and "--remove" in args):
+        return "`oops %s` turns off oops's own safety net" % " ".join(args)
+    return None
+
+
 RULES = {"rm": _files, "rmdir": _files, "unlink": _files, "shred": _files, "mv": _files, "find": _find, "git": _git,
          **dict.fromkeys(SQL_CLIENTS, _sql), "dropdb": _dropdb, "mysqladmin": _mysqladmin,
          "terraform": _terraform, "tofu": _terraform, "terragrunt": _terraform, "pulumi": _pulumi,
          "kubectl": _kubectl, "helm": _helm, "docker": _docker, "podman": _docker, "docker-compose": _docker,
-         "dd": _dd, "mkfs": _mkfs, "wipefs": _wipefs}
+         "dd": _dd, "mkfs": _mkfs, "wipefs": _wipefs, "oops": _oops}
 
 
 def _scan(text: str, ctx: Context, depth: int):
+    if depth > MAX_DEPTH:
+        return "a command nested this deep in `bash -c`, `eval` or `$(...)` can't be checked"
     for cmd in commands(text):
         for target in cmd.out:
             if DEVICE.match(target):
                 return "writing to %s overwrites a disk" % target
+        for inner in cmd.subs:
+            why = _scan(inner, ctx, depth + 1)
+            if why:
+                return why
         argv = unwrap(cmd.argv)
         if not argv:
             continue
@@ -390,9 +434,9 @@ def _scan(text: str, ctx: Context, depth: int):
         elif name == "eval":
             script = " ".join(argv[1:])
         if script is not None:
-            why = _scan(script, ctx, depth + 1) if depth < MAX_DEPTH else None
+            why = _scan(script, ctx, depth + 1)
         else:
-            rule = RULES.get(name) or (_mkfs if name.startswith("mkfs.") else None)
+            rule = RULES.get(name) or (_mkfs if name.startswith("mkfs.") else _oops if name.startswith("python") else None)
             why = rule(ctx, cmd, argv) if rule else None
         if why:
             return why

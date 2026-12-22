@@ -310,6 +310,35 @@ def test_remove_deletes_every_stored_copy(secrets, agent):
     assert b"SQLite format 3" not in all_stored_bytes(s)
 
 
+def test_remove_also_deletes_a_protected_file_the_project_does_not_ignore(project, agent):
+    """A .gitignore that re-includes .env makes `git add -A` take it without the protect pass."""
+    (project / ".gitignore").write_text("!.env\n")
+    (project / "settings.db").write_bytes(b"plain-file-nobody-ignores")
+    (project / ".env").write_text("API_KEY=sk-live-REINCLUDED-1\n")
+    assert oops(["protect", ".env", "*.db"], project).returncode == 0
+    agent.prompt("rotate")
+    agent.tool(lambda: [(project / ".env").write_text("API_KEY=sk-live-REINCLUDED-2\n"),
+                        (project / "settings.db").write_bytes(b"plain-file-changed")])
+    agent.stop()
+    s = the_store(project)
+    assert {".env", "settings.db"} <= s.protected().paths
+    assert b"sk-live-REINCLUDED-1" in all_stored_bytes(s) and b"sk-live-REINCLUDED-2" in all_stored_bytes(s)
+    env = {"GIT_DIR": str(s.gitdir)}
+    blobs = {git(["rev-parse", "-q", "--verify", "%s:.env" % r["tree"]], env=env, check=False).stdout.decode().strip()
+             for r in s.records()} - {""}
+    assert len(blobs) == 2
+
+    r = oops(["protect", "--remove", ".env", "*.db"], project)
+    assert r.returncode == 0, r.stdout + r.stderr
+    stored = all_stored_bytes(s)
+    assert b"sk-live-REINCLUDED" not in stored and b"plain-file-" not in stored
+    reachable = git(["rev-list", "--all", "--objects"], env=env).stdout.decode()
+    for sha in blobs:
+        assert sha not in reachable
+        assert git(["cat-file", "-e", sha], env=env, check=False).returncode != 0
+        assert not (s.gitdir / "objects" / sha[:2] / sha[2:]).exists()
+
+
 def test_remove_keeps_content_another_snapshotted_file_shares(secrets, agent):
     (secrets / ".env").write_text("# demo\n")  # the same bytes as README.md
     oops(["protect", ".env"], secrets)

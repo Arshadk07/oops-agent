@@ -323,6 +323,9 @@ class Store:
                 env=self.env, check=False)
         names = [n for n in r.stdout.decode(errors="surrogateescape").split("\0") if n]
         kept = {n for n in names if prot and prot.matches(n)}
+        if not kept <= (prot.paths if prot else kept):  # `git add -A` took these itself (not ignored, or
+            prot.paths.update(kept)  # re-included by the project): `oops protect --remove` must find them too
+            prot.save()
         secrets = [n for n in names if is_secret(n) and n not in kept]
         if secrets:
             staged = git(["ls-files", "-s", "-z", "--", *secrets], env=self.env, check=False).stdout

@@ -131,11 +131,11 @@ oops guard check 'git push --force origin main'   # what would guard do with thi
 oops guard status              # on or off, and what it does in each agent
 ```
 
-It asks before: `git push` with `--force`, `-f`, `--force-with-lease`, `--mirror`, `--delete` or a `+ref`/`:ref`; `git clean` with `-x` or `-X` (ignored files); `git stash drop` and `clear`; `rm`, `rmdir`, `mv` and `find -delete` on paths outside the project, on the whole project, or on `.git`; `DROP TABLE`, `DROP DATABASE`, `DROP SCHEMA` and `TRUNCATE` given to `psql`, `mysql`, `mariadb` or `sqlite3`, and `dropdb`; `terraform`/`tofu`/`terragrunt`/`pulumi` `destroy`; `kubectl delete` and `helm uninstall`; `docker volume rm`/`prune`, `docker system prune` and `compose down -v`; `dd of=/dev/...`, `mkfs` and `wipefs -a`.
+It asks before: `git push` with `--force`, `-f`, `--force-with-lease`, `--mirror`, `--delete` or a `+ref`/`:ref`; `git clean` with `-x` or `-X` (ignored files); `git stash drop` and `clear`; `rm`, `rmdir`, `mv` and `find -delete` on paths outside the project, on the whole project, or on `.git`; `DROP TABLE`, `DROP DATABASE`, `DROP SCHEMA` and `TRUNCATE` given to `psql`, `mysql`, `mariadb` or `sqlite3`, and `dropdb`; `terraform`/`tofu`/`terragrunt`/`pulumi` `destroy`; `kubectl delete` and `helm uninstall`; `docker volume rm`/`prune`, `docker system prune` and `compose down -v`; `dd of=/dev/...`, `mkfs` and `wipefs -a`; and the agent itself running `oops guard off` or `oops setup --remove`.
 
 It does not ask for what oops can undo or what changes nothing: `rm -rf node_modules` or any delete inside the project, `git reset --hard`, a plain `git push`, `terraform plan`, `--dry-run`, or `echo "git push --force"`.
 
-- The command is read, never run. oops splits it the way a shell does (quotes, `&&`, `;`, pipes, `$(...)`, heredocs, `sudo` and `env` prefixes, `bash -c '...'`, `cd` before `rm`) and looks at the words. A command it can't read gets no opinion and runs as if guard were off.
+- The command is read, never run. oops splits it the way a shell does (quotes including `$'...'`, `&&`, `;`, pipes, `$(...)` and backticks also inside double quotes, heredocs, `sudo` and `env` prefixes, `bash -c '...'`, `cd` before `rm`) and looks at the words. A command it can't read gets no opinion and runs as if guard were off; one nested too deep in `bash -c` or `eval` to follow is asked about.
 - **It only ever asks.** Guard never denies a command, and it is off until you turn it on. Where nobody can answer (`claude -p`, Copilot CLI's autopilot), those agents turn a question into a refusal themselves.
 - **Which agents.** A hook can only ask where the agent's documentation gives it a way to:
 

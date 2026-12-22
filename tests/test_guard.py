@@ -105,6 +105,28 @@ ASK = [
     "cd .. && rm -rf proj",
     "cd /srv; rm -rf releases",
     "cd && rm -rf projects",
+    # $'...' and $"..." are quotes
+    "rm -rf $'/'",
+    "rm -rf $'/srv/data'",
+    'rm -rf $"/srv/data"',
+    "git push $'--force'",
+    # substitutions run even inside double quotes
+    'echo "$(git push --force)"',
+    'echo "status: `git push -f origin main`"',
+    'VERSION="$(terraform destroy -auto-approve)"',
+    'echo "a $(echo "$(kubectl delete ns prod)") b"',
+    'git commit -m "done $(rm -rf ~/x)"',
+    # too deep to read is a reason to ask, not a pass
+    """bash -c "bash -c \\"bash -c \\\\\\"bash -c 'bash -c ls'\\\\\\"\\"\"""",
+    'eval "eval \\"eval \\\\\\"eval \\\\\\\\\\\\\\"eval ls\\\\\\\\\\\\\\"\\\\\\"\\""',
+    # the agent turning oops off
+    "oops guard off",
+    "oops setup --remove",
+    "oops setup claude --remove",
+    "~/.local/bin/oops guard off",
+    "python -m oops_agent guard off",
+    "python3 -I -m oops_agent setup --remove",
+    "npm test; oops guard off && git push",
 ]
 
 NO_ASK = [
@@ -174,6 +196,18 @@ NO_ASK = [
     "echo done > /dev/null",
     "wipefs /dev/sdb",
     "npm run build && npm test 2>&1 | tail -5",
+    "echo $'git push --force'",
+    'echo "$(git status)" "`date`"',
+    'echo "costs \\$(5) and \\`ticks\\`"',
+    "echo '$(git push --force)'",
+    'echo "$((1 + 2))"',
+    "bash -c \"bash -c 'git status'\"",
+    "oops guard on",
+    "oops guard status",
+    "oops undo --dry-run",
+    "oops setup",
+    "python -m pytest -q",
+    "python3 -m oops_agent status",
     # not a shell command this module can read with confidence: no opinion
     "rm -rf 'unterminated",
     'git push --force "oops',
