@@ -7,7 +7,8 @@ agent shows its own confirmation prompt. Guard never denies anything, and a comm
 parse gets no opinion: the tool call goes ahead exactly as if guard were off.
 
 The command is read, never run: check() only splits it the way a shell would (quotes, `&&`, `;`,
-pipes, `$(...)` and backticks (also inside double quotes), heredocs, `sudo`/`env` prefixes, `bash -c '...'`) and looks at the words.
+pipes, `$(...)` and backticks (also inside double quotes), heredocs, `sudo`/`env` prefixes,
+`bash -c '...'`) and looks at the words.
 """
 import os
 import re
