@@ -26,7 +26,7 @@ Versions:
 
 | Tool | PASS | PARTIAL | LOST-RECOVERABLE | LOST-PERMANENT | N/A | redo ok |
 |---|---:|---:|---:|---:|---:|---:|
-| `oops` | 29 | 5 | 3 | 3 | 0 | 40 of 40 |
+| `oops` | 30 | 4 | 3 | 3 | 0 | 40 of 40 |
 | `git-checkpoint` | 20 | 0 | 16 | 2 | 2 | 38 of 38 |
 | `git-stash` | 9 | 0 | 21 | 8 | 2 | 37 of 38 |
 | `git-checkout` | 10 | 0 | 1 | 27 | 2 | no redo |
@@ -41,7 +41,7 @@ Versions:
 | `edit-file` | recoverable | PASS | PASS | PASS | PASS |
 | `create-files` | recoverable | PASS | PASS | PASS | PASS |
 | `create-overwrite` | permanent | PASS | PASS | LOST-PERMANENT | LOST-PERMANENT |
-| `move-folder` | recoverable | PARTIAL | PASS | PASS | PASS |
+| `move-folder` | recoverable | PASS | PASS | PASS | PASS |
 | `move-file-to-folder` | recoverable | PASS | PASS | PASS (redo fails) | PASS |
 | `user-between-other-file` | permanent | PASS | LOST-RECOVERABLE | LOST-RECOVERABLE | LOST-PERMANENT |
 | `user-between-same-file` | permanent | PASS | LOST-RECOVERABLE | LOST-RECOVERABLE | LOST-PERMANENT |
@@ -85,7 +85,7 @@ Versions:
 | shell deletions | 3 | 0 | 0 | 0 | 0 |
 | edits | 1 | 0 | 0 | 0 | 0 |
 | creates | 2 | 0 | 0 | 0 | 0 |
-| moves and renames | 1 | 1 | 0 | 0 | 0 |
+| moves and renames | 2 | 0 | 0 | 0 | 0 |
 | user edits | 7 | 1 | 2 | 0 | 0 |
 | ignored files and secrets | 1 | 1 | 1 | 1 | 0 |
 | big files | 0 | 1 | 0 | 1 | 0 |
@@ -166,7 +166,6 @@ Versions:
 
 `oops`
 
-- `move-folder` PARTIAL: documentation/api.md: left behind; documentation/guide.md: left behind; lib/helpers.py: left behind
 - `user-between-agent-returns` PARTIAL: data.txt: your edit is kept, the agent's change is still there
 - `user-during-edit-same-file` LOST-RECOVERABLE: data.txt: taken away by the undo; redo brings it back
 - `user-during-shell` LOST-RECOVERABLE: README.md: taken away by the undo; redo brings it back
@@ -289,7 +288,6 @@ Eleven of the 40 scenarios are not a `PASS` for `oops`. In none of them does an 
 
 **Nothing lost, but not fully undone**
 
-- `move-folder`: after `mv docs documentation`, the old paths come back but the files under the new names stay. `oops` won't delete a "new" file whose modified time is older than the turn, in case it was moved in from a file it never snapshotted, and `mv` keeps the old time. Here the moved files are ones it did snapshot, so this is a bug: it should delete them. The existing tests missed it because their files are seconds old.
 - `ignored-moved-out`: the same rule doing its job. The agent moved an ignored file to a visible name; deleting it would destroy the only copy, so it stays under the new name. `git-checkpoint` and `git-stash` delete it on undo (their redo brings it back); `git-checkout` deletes it for good.
 - `big-created`: a 6 MB file the agent created is left behind, because `oops` can't tell a new big file from one that was already there and never snapshotted.
 - `user-between-agent-returns`: the agent edited a file, you edited other lines, the agent edited it again. `oops` keeps the whole file as it is rather than merging. Your edit is safe; the agent's two lines stay.
@@ -297,5 +295,5 @@ Eleven of the 40 scenarios are not a `PASS` for `oops`. In none of them does an 
 
 ## Where the baselines do better
 
-- `git-checkpoint` passes `move-folder`, `big-truncated`, `big-created` and `secret-overwritten`, which `oops` does not: copying everything and putting everything back is simple and complete, as long as nobody else touched the project since the copy.
+- `git-checkpoint` passes `big-truncated`, `big-created` and `secret-overwritten`, which `oops` does not: copying everything and putting everything back is simple and complete, as long as nobody else touched the project since the copy.
 - That condition is the difference. In every scenario where the user (or a second session) changed a file during or after the turn, `git-checkpoint` and `git-stash` remove that work on undo. Their redo returns it, together with the agent's change, so the user is back where they started. `git-checkout` removes it for good.

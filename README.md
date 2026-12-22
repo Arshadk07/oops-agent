@@ -162,12 +162,12 @@ In Claude Code, Cursor and Gemini CLI, read-only tools (read, search, web) skip 
 
 | | PASS | Partial | Lost, recoverable | Lost for good | Redo works |
 |---|---:|---:|---:|---:|---:|
-| **`oops`** 0.2.0 | 29 | 5 | 3 | 3 | 40 of 40 |
+| **`oops`** 0.2.0 | 30 | 4 | 3 | 3 | 40 of 40 |
 | Copy of the project at turn start, put back whole (`git-checkpoint`) | 20 | 0 | 16 | 2 | 38 of 38 |
 | `git stash -u` | 9 | 0 | 21 | 8 | 37 of 38 |
 | `git checkout -- . && git clean -fd` | 10 | 0 | 1 | 27 | none |
 
-The three baselines are plain git, not other products; none of them can undo a single tool call, so two scenarios don't apply to them. `oops` is not perfect here. Its three permanent losses are files the agent destroyed that it never copies (an ignored file, a file over 5 MB, a nested repository). The whole-project copy beats it on four scenarios (a moved folder, big files, a tracked certificate), and in 16 others its undo removes work that isn't the agent's (yours, or another session's); its redo returns that work together with the agent's change. Every scenario, every result and each of the 11 where `oops` falls short: **[bench/undo/RESULTS.md](bench/undo/RESULTS.md)**. Adding another tool is one adapter class: [bench/undo/README.md](bench/undo/README.md#adding-a-tool).
+The three baselines are plain git, not other products; none of them can undo a single tool call, so two scenarios don't apply to them. `oops` is not perfect here. Its three permanent losses are files the agent destroyed that it never copies (an ignored file, a file over 5 MB, a nested repository). The whole-project copy beats it on three scenarios (two with big files, one with a tracked certificate), and in 16 others its undo removes work that isn't the agent's (yours, or another session's); its redo returns that work together with the agent's change. Every scenario, every result and each of the 10 where `oops` falls short: **[bench/undo/RESULTS.md](bench/undo/RESULTS.md)**. Adding another tool is one adapter class: [bench/undo/README.md](bench/undo/README.md#adding-a-tool).
 
 ## Agents
 

@@ -26,7 +26,7 @@
    "redo": "ok"
   },
   "move-folder": {
-   "result": "PARTIAL",
+   "result": "PASS",
    "redo": "ok"
   },
   "move-file-to-folder": {
