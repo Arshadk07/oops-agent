@@ -397,3 +397,15 @@ def test_pruned_file_is_rebuilt_with_the_projects_line_endings(project):
     blob = subprocess.run(["git", "cat-file", "blob", sha], env={**os.environ, "GIT_DIR": str(store.gitdir)},
                           capture_output=True, check=True).stdout
     assert blob == b"one\ntwo\n"
+
+
+def test_pruned_object_is_rebuilt_from_any_file_that_still_has_it(project):
+    (project / "a.txt").write_text("same\n")
+    (project / "b.txt").write_text("same\n")
+    run(["git", "add", "-A"], project)
+    run(["git", "commit", "-qm", "twins"], project)
+    Agent(project).start()
+    store = Store(project)
+    (project / "a.txt").write_text("changed since\n")  # b.txt still holds the lost contents
+    _prune_from_project(project, "a.txt")
+    assert "self-contained" in store.maintain() and store.lost() == {}

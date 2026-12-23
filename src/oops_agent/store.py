@@ -468,14 +468,15 @@ class Store:
 
     def _missing(self, env: dict) -> dict:
         """Objects the snapshots reach that are in neither our store nor the project's git, as
-        {object id: path} (path "" when it isn't a file or can't be named)."""
+        {object id: [paths]}: every path in one snapshot that held it, or [] when it isn't a file
+        or can't be named."""
         out = git(["fsck", "--connectivity-only", "--no-dangling"], env=env, check=False)
         ids = set()
         for line in (out.stdout + out.stderr).decode(errors="replace").splitlines():
             parts = line.split()
             if len(parts) == 3 and parts[0] == "missing":
                 ids.add(parts[2])
-        found = dict.fromkeys(ids, "")
+        found = {i: [] for i in ids}
         left = set(ids)
         for tree in dict.fromkeys(r.get("tree") or r.get("commit") for r in self.records()):
             if not left:
@@ -485,21 +486,23 @@ class Store:
             listed = git(["ls-tree", "-r", "-z", "--full-tree", tree], env=env, check=False)
             if listed.returncode != 0:
                 continue  # a tree object itself is among the missing
+            here = set()
             for entry in listed.stdout.decode("utf-8", "surrogateescape").split("\0"):
                 meta, _, name = entry.partition("\t")
                 sha = meta.split()[-1] if meta else ""
-                if sha in left:
-                    found[sha] = name
-                    left.discard(sha)
+                if sha in left:  # the same contents can sit at several paths (empty files, copies)
+                    found[sha].append(name)
+                    here.add(sha)
+            left -= here
         return found
 
     def _rebuild_lost(self, lost: dict) -> dict:
-        """Write back any lost version whose file on disk still has exactly those contents.
-        Returns what is still lost."""
+        """Write back any lost version that a file on disk still has the exact contents of.
+        Returns what is still lost, as {object id: first path}."""
         still = {}
-        for sha, name in lost.items():
-            if not (name and self._rewrite(sha, name)):
-                still[sha] = name
+        for sha, names in lost.items():
+            if not any(self._rewrite(sha, name) for name in names):
+                still[sha] = names[0] if names else ""
         return still
 
     def _rewrite(self, sha: str, name: str) -> bool:
