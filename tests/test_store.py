@@ -368,3 +368,32 @@ def test_lost_report_clears_once_the_snapshot_that_needed_it_is_gone(project):
     store.maintain(keep_days=-1)  # drops every finished turn, the first snapshot with it
     store.maintain(keep_days=-1)
     assert store.lost() == {}
+
+
+def test_pruned_symlink_is_rebuilt_from_the_link(project):
+    if os.name == "nt":
+        return
+    (project / "latest").symlink_to("README.md")
+    run(["git", "add", "-A"], project)
+    run(["git", "commit", "-qm", "link"], project)
+    Agent(project).start()
+    store = Store(project)
+    _prune_from_project(project, "latest")
+    assert "self-contained" in store.maintain() and store.lost() == {}
+
+
+def test_pruned_file_is_rebuilt_with_the_projects_line_endings(project):
+    run(["git", "config", "core.autocrlf", "true"], project)
+    (project / "win.txt").write_bytes(b"one\r\ntwo\r\n")  # git stores this as LF
+    time.sleep(1.1)  # older than the index, so the borrowed index trusts its entry and keeps the LF version
+    run(["git", "add", "-A"], project)
+    run(["git", "commit", "-qm", "crlf"], project)
+    Agent(project).start()
+    store = Store(project)
+    sha = _prune_from_project(project, "win.txt")
+    assert sha in subprocess.run(["git", "ls-tree", "-r", store.records()[0]["tree"]], capture_output=True, text=True,
+                                 env={**os.environ, "GIT_DIR": str(store.gitdir)}).stdout  # the snapshot needs it
+    assert "self-contained" in store.maintain() and store.lost() == {}
+    blob = subprocess.run(["git", "cat-file", "blob", sha], env={**os.environ, "GIT_DIR": str(store.gitdir)},
+                          capture_output=True, check=True).stdout
+    assert blob == b"one\ntwo\n"

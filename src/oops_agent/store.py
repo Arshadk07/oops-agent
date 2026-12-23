@@ -498,15 +498,31 @@ class Store:
         Returns what is still lost."""
         still = {}
         for sha, name in lost.items():
-            target = self.root / name if name else None
-            if target is not None and target.is_file() and not target.is_symlink():
-                args = ["hash-object", "--path=" + name, "--", str(target)]
-                same = git(args, env=self.env, cwd=self.root, check=False)
-                if same.returncode == 0 and same.stdout.decode().strip() == sha:
-                    git(["hash-object", "-w", *args[1:]], env=self.env, cwd=self.root, check=False)
-                    continue
-            still[sha] = name
+            if not (name and self._rewrite(sha, name)):
+                still[sha] = name
         return still
+
+    def _rewrite(self, sha: str, name: str) -> bool:
+        """Store the file's present contents if they are the lost version `sha`."""
+        target = self.root / name
+        if target.is_symlink():  # git keeps a link as a blob holding its target
+            data = os.fsencode(os.readlink(target)).replace(os.sep.encode(), b"/")
+            return self._hash_matches(sha, ["--stdin"], self.env, data)
+        if not target.is_file():
+            return False
+        args = ["--path=" + name, "--", str(target)]
+        if self._hash_matches(sha, args, self.env):
+            return True
+        # the borrowed version was written by the project's git, with the project's own line-ending
+        # rules (core.autocrlf, .gitattributes); ours stores files raw. Hash it the project's way,
+        # and write those converted bytes into our store.
+        return self._hash_matches(sha, args, {"GIT_OBJECT_DIRECTORY": str(self.gitdir / "objects")})
+
+    def _hash_matches(self, sha: str, args: list, env: dict, data: bytes = None) -> bool:
+        same = git(["hash-object", *args], env=env, cwd=self.root, input=data, check=False)
+        if same.returncode != 0 or same.stdout.decode().strip() != sha:
+            return False
+        return git(["hash-object", "-w", *args], env=env, cwd=self.root, input=data, check=False).returncode == 0
 
     def _drop_old_turns(self, cutoff: float) -> int:
         """Drop whole turns that ended before cutoff (half a turn can't be undone). Under the lock."""
