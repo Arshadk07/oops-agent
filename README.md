@@ -263,7 +263,7 @@ Be clear about this before you rely on it:
 - Codex CLI 0.160.1 and Claude Code 2.1.353 (live runs: the agent deleted a folder and rewrote a file; `oops` restored both while an uncommitted edit stayed intact)
 - Cursor, Gemini CLI and Copilot CLI: built from their hook documentation (December 2026) and tested by replaying the payloads it shows; no live runs yet
 - `oops guard`: the answers for Claude Code and Copilot CLI are built from their hook documentation and tested by replaying payloads; no live runs yet
-- macOS (live runs) and Linux (CI), Python 3.10 to 3.13. Windows is experimental: its CI job (Python 3.12) is non-blocking and some tests still fail there; no live runs yet.
+- macOS (live runs) and Linux (CI), Python 3.10 to 3.13. Windows is experimental: its tests (Python 3.12) run in a separate weekly job and some still fail there; no live runs yet.
 
 ## Uninstall
 
