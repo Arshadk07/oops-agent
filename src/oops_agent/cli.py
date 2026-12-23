@@ -286,8 +286,14 @@ def cmd_status(args) -> int:
     prot = store.protected()
     if prot and prot.patterns:
         print("protect  %s (copies stored unencrypted in the store; `oops protect --list`)" % ", ".join(sorted(prot.patterns)))
-    if store.borrowing():
+    lost = store.lost()
+    if store.borrowing() and not lost:
         print("note     first snapshot still reads from the project's .git (fixed on the next maintenance)")
+    if lost:
+        names = sorted(set(lost.values()) - {""})
+        print(c("warning", "33") + "  the project's own git removed %d file version(s) before oops copied them: %s"
+              % (len(lost), ", ".join(names) or "(unnamed)"))
+        print("         oops can't restore those files to how they were at the first snapshot.")
     errors = store.dir / "errors.log"
     if errors.exists():
         lines = errors.read_text(errors="replace").strip().splitlines()[-3:]

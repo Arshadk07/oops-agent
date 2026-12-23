@@ -418,12 +418,23 @@ class Store:
         notes = []
         env = {"GIT_DIR": str(self.gitdir)}
         alt = self.gitdir / "objects" / "info" / "alternates"
+        lost = {}
         if alt.exists():
+            # the project's own git may have pruned a borrowed object before we copied it. repack
+            # can't run past a missing object, so find those first and say so instead of retrying
+            # in silence until an undo trips over it
+            lost = self._rebuild_lost(self._missing(env))
+        if alt.exists() and not lost:
             # -A keeps unreachable packed objects (loose) instead of dropping them, so an object a
             # snapshot running right now is about to reference can't vanish under it
             git(["repack", "-A", "-d", "-q"], env=env)
         with self.lock():
-            if alt.exists():
+            self._write_lost(lost)
+            if lost:
+                names = sorted(set(lost.values()) - {""})
+                notes.append("%d file version(s) were removed from the project's git before they were copied "
+                             "and can't be restored: %s" % (len(lost), ", ".join(names) or "(unnamed)"))
+            elif alt.exists():
                 saved = alt.read_text()
                 alt.unlink()
                 ok = git(["fsck", "--connectivity-only", "--no-dangling"], env=env, check=False)
@@ -438,6 +449,64 @@ class Store:
         git(["gc", "-q", "--prune=1.hour.ago"], env=env, check=False)
         (self.dir / "maintained").write_text(str(time.time()))
         return "; ".join(notes) or "nothing to do"
+
+    def lost(self) -> dict:
+        """{object id: path} of file versions a snapshot needs that no longer exist anywhere: the
+        project's git removed them before the first maintenance copied them in."""
+        try:
+            data = json.loads((self.dir / "lost-objects.json").read_text())
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _write_lost(self, lost: dict) -> None:
+        path = self.dir / "lost-objects.json"
+        if lost:
+            path.write_text(json.dumps(lost, ensure_ascii=False, sort_keys=True))
+        else:
+            path.unlink(missing_ok=True)
+
+    def _missing(self, env: dict) -> dict:
+        """Objects the snapshots reach that are in neither our store nor the project's git, as
+        {object id: path} (path "" when it isn't a file or can't be named)."""
+        out = git(["fsck", "--connectivity-only", "--no-dangling"], env=env, check=False)
+        ids = set()
+        for line in (out.stdout + out.stderr).decode(errors="replace").splitlines():
+            parts = line.split()
+            if len(parts) == 3 and parts[0] == "missing":
+                ids.add(parts[2])
+        found = dict.fromkeys(ids, "")
+        left = set(ids)
+        for tree in dict.fromkeys(r.get("tree") or r.get("commit") for r in self.records()):
+            if not left:
+                break
+            if not tree:
+                continue
+            listed = git(["ls-tree", "-r", "-z", "--full-tree", tree], env=env, check=False)
+            if listed.returncode != 0:
+                continue  # a tree object itself is among the missing
+            for entry in listed.stdout.decode("utf-8", "surrogateescape").split("\0"):
+                meta, _, name = entry.partition("\t")
+                sha = meta.split()[-1] if meta else ""
+                if sha in left:
+                    found[sha] = name
+                    left.discard(sha)
+        return found
+
+    def _rebuild_lost(self, lost: dict) -> dict:
+        """Write back any lost version whose file on disk still has exactly those contents.
+        Returns what is still lost."""
+        still = {}
+        for sha, name in lost.items():
+            target = self.root / name if name else None
+            if target is not None and target.is_file() and not target.is_symlink():
+                args = ["hash-object", "--path=" + name, "--", str(target)]
+                same = git(args, env=self.env, cwd=self.root, check=False)
+                if same.returncode == 0 and same.stdout.decode().strip() == sha:
+                    git(["hash-object", "-w", *args[1:]], env=self.env, cwd=self.root, check=False)
+                    continue
+            still[sha] = name
+        return still
 
     def _drop_old_turns(self, cutoff: float) -> int:
         """Drop whole turns that ended before cutoff (half a turn can't be undone). Under the lock."""

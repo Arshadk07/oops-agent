@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `oops status` now warns when the project's own git removed a file version before oops had copied
+  it out of the borrowed first snapshot, and names the files. Before, the background copy failed
+  quietly on every retry and the loss only showed at undo.
+- A lost version is written back on its own when the file on disk still has exactly those contents.
+
 ## 0.3.0
 
 - Windows (experimental): files git reads are written with Unix line endings, and read-only files can be deleted. Some tests still fail there.
