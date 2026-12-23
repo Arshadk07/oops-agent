@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "oops-agent"
-version = "0.3.0"
+version = "0.3.1"
 description = "Undo for AI coding agents (Claude Code, Codex, Cursor, Gemini CLI, Copilot CLI): take back one bad turn, even rm -rf, and keep your own edits."
 readme = "README.md"
 license = "MIT"

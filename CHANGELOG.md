@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.1
 
 - `oops status` now warns when the project's own git removed a file version before oops had copied
   it out of the borrowed first snapshot, and names the files. Before, the background copy failed
