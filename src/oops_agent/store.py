@@ -516,10 +516,17 @@ class Store:
         args = ["--path=" + name, "--", str(target)]
         if self._hash_matches(sha, args, self.env):
             return True
-        # the borrowed version was written by the project's git, with the project's own line-ending
-        # rules (core.autocrlf, .gitattributes); ours stores files raw. Hash it the project's way,
-        # and write those converted bytes into our store.
-        return self._hash_matches(sha, args, {"GIT_OBJECT_DIRECTORY": str(self.gitdir / "objects")})
+        # the borrowed version was written by the project's git, which may store CRLF files as LF
+        # (core.autocrlf, text attributes); ours stores files raw. Convert here instead of asking
+        # git to under the project's settings: those can name filter commands, and nothing from
+        # the project's config may run in this background pass.
+        try:
+            if target.stat().st_size > 64 * 1024 * 1024:
+                return False
+            data = target.read_bytes()
+        except OSError:
+            return False
+        return b"\r\n" in data and self._hash_matches(sha, ["--stdin"], self.env, data.replace(b"\r\n", b"\n"))
 
     def _hash_matches(self, sha: str, args: list, env: dict, data: bytes = None) -> bool:
         same = git(["hash-object", *args], env=env, cwd=self.root, input=data, check=False)
