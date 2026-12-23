@@ -318,3 +318,94 @@ def test_a_re_included_secret_leaves_no_copy_in_the_store(project, agent):
     store = Store(project)
     sha = run(["git", "hash-object", ".env"], project).stdout.strip()
     assert not (store.gitdir / "objects" / sha[:2] / sha[2:]).exists()
+
+
+def _prune_from_project(project, path):
+    """Do what `git prune` in the project could do before oops has copied its objects in."""
+    sha = run(["git", "rev-parse", "HEAD:" + path], project).stdout.strip()
+    obj = project / ".git" / "objects" / sha[:2] / sha[2:]
+    obj.chmod(0o600)
+    obj.unlink()
+    return sha
+
+
+def test_object_pruned_before_the_copy_is_reported(project):
+    a = Agent(project)
+    a.start()
+    store = Store(project)
+    (project / "README.md").write_text("changed since\n")  # the old contents now live only in git
+    sha = _prune_from_project(project, "README.md")
+    note = store.maintain()
+    assert "README.md" in note and store.borrowing()
+    assert store.lost() == {sha: "README.md"}
+    assert store.maintain() and store.lost() == {sha: "README.md"}  # a retry keeps saying so
+
+
+def test_pruned_object_is_rebuilt_from_the_file_when_it_still_matches(project):
+    a = Agent(project)
+    a.start()
+    store = Store(project)
+    _prune_from_project(project, "README.md")  # README.md on disk still has those contents
+    note = store.maintain()
+    assert "self-contained" in note and not store.borrowing() and store.lost() == {}
+    a.prompt("x")
+    a.tool(lambda: (project / "README.md").unlink())
+    a.stop()
+    undo.apply(store, undo.plan(store, undo.turns(store)[-1]))
+    assert (project / "README.md").read_text() == "# demo\n"
+
+
+def test_lost_report_clears_once_the_snapshot_that_needed_it_is_gone(project):
+    a = Agent(project)
+    a.start()
+    store = Store(project)
+    (project / "README.md").write_text("changed since\n")
+    _prune_from_project(project, "README.md")
+    store.maintain()
+    assert store.lost()
+    a.prompt("x")
+    a.stop()
+    store.maintain(keep_days=-1)  # drops every finished turn, the first snapshot with it
+    store.maintain(keep_days=-1)
+    assert store.lost() == {}
+
+
+def test_pruned_symlink_is_rebuilt_from_the_link(project):
+    if os.name == "nt":
+        return
+    (project / "latest").symlink_to("README.md")
+    run(["git", "add", "-A"], project)
+    run(["git", "commit", "-qm", "link"], project)
+    Agent(project).start()
+    store = Store(project)
+    _prune_from_project(project, "latest")
+    assert "self-contained" in store.maintain() and store.lost() == {}
+
+
+def test_pruned_file_is_rebuilt_with_the_projects_line_endings(project):
+    run(["git", "config", "core.autocrlf", "true"], project)
+    (project / "win.txt").write_bytes(b"one\r\ntwo\r\n")  # git stores this as LF
+    time.sleep(1.1)  # older than the index, so the borrowed index trusts its entry and keeps the LF version
+    run(["git", "add", "-A"], project)
+    run(["git", "commit", "-qm", "crlf"], project)
+    Agent(project).start()
+    store = Store(project)
+    sha = _prune_from_project(project, "win.txt")
+    assert sha in subprocess.run(["git", "ls-tree", "-r", store.records()[0]["tree"]], capture_output=True, text=True,
+                                 env={**os.environ, "GIT_DIR": str(store.gitdir)}).stdout  # the snapshot needs it
+    assert "self-contained" in store.maintain() and store.lost() == {}
+    blob = subprocess.run(["git", "cat-file", "blob", sha], env={**os.environ, "GIT_DIR": str(store.gitdir)},
+                          capture_output=True, check=True).stdout
+    assert blob == b"one\ntwo\n"
+
+
+def test_pruned_object_is_rebuilt_from_any_file_that_still_has_it(project):
+    (project / "a.txt").write_text("same\n")
+    (project / "b.txt").write_text("same\n")
+    run(["git", "add", "-A"], project)
+    run(["git", "commit", "-qm", "twins"], project)
+    Agent(project).start()
+    store = Store(project)
+    (project / "a.txt").write_text("changed since\n")  # b.txt still holds the lost contents
+    _prune_from_project(project, "a.txt")
+    assert "self-contained" in store.maintain() and store.lost() == {}

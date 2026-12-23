@@ -5,8 +5,10 @@ import subprocess
 import sys
 
 import pytest
+from conftest import Agent, run
 
 from oops_agent import cli, install, undo
+from oops_agent.store import Store
 
 
 def oops(args, cwd, env_extra=None, input=None):
@@ -374,3 +376,14 @@ def test_setup_slash_command_from_the_cli(homes, monkeypatch, capsys):
     assert "/oops command installed" in capsys.readouterr().out
     assert cli.main(["setup", "--remove"]) == 0
     assert not (claude / "commands" / "oops.md").exists()
+
+
+def test_status_warns_about_versions_lost_before_the_copy(project):
+    a = Agent(project)
+    a.start()
+    (project / "README.md").write_text("changed since\n")
+    sha = run(["git", "rev-parse", "HEAD:README.md"], project).stdout.strip()
+    (project / ".git" / "objects" / sha[:2] / sha[2:]).unlink()
+    Store(project).maintain()
+    out = oops(["status"], project).stdout
+    assert "README.md" in out and "can't restore" in out

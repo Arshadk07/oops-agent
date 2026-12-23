@@ -418,12 +418,23 @@ class Store:
         notes = []
         env = {"GIT_DIR": str(self.gitdir)}
         alt = self.gitdir / "objects" / "info" / "alternates"
+        lost = {}
         if alt.exists():
+            # the project's own git may have pruned a borrowed object before we copied it. repack
+            # can't run past a missing object, so find those first and say so instead of retrying
+            # in silence until an undo trips over it
+            lost = self._rebuild_lost(self._missing(env))
+        if alt.exists() and not lost:
             # -A keeps unreachable packed objects (loose) instead of dropping them, so an object a
             # snapshot running right now is about to reference can't vanish under it
             git(["repack", "-A", "-d", "-q"], env=env)
         with self.lock():
-            if alt.exists():
+            self._write_lost(lost)
+            if lost:
+                names = sorted(set(lost.values()) - {""})
+                notes.append("%d file version(s) were removed from the project's git before they were copied "
+                             "and can't be restored: %s" % (len(lost), ", ".join(names) or "(unnamed)"))
+            elif alt.exists():
                 saved = alt.read_text()
                 alt.unlink()
                 ok = git(["fsck", "--connectivity-only", "--no-dangling"], env=env, check=False)
@@ -438,6 +449,90 @@ class Store:
         git(["gc", "-q", "--prune=1.hour.ago"], env=env, check=False)
         (self.dir / "maintained").write_text(str(time.time()))
         return "; ".join(notes) or "nothing to do"
+
+    def lost(self) -> dict:
+        """{object id: path} of file versions a snapshot needs that no longer exist anywhere: the
+        project's git removed them before the first maintenance copied them in."""
+        try:
+            data = json.loads((self.dir / "lost-objects.json").read_text())
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _write_lost(self, lost: dict) -> None:
+        path = self.dir / "lost-objects.json"
+        if lost:
+            path.write_text(json.dumps(lost, ensure_ascii=False, sort_keys=True))
+        else:
+            path.unlink(missing_ok=True)
+
+    def _missing(self, env: dict) -> dict:
+        """Objects the snapshots reach that are in neither our store nor the project's git, as
+        {object id: [paths]}: every path in one snapshot that held it, or [] when it isn't a file
+        or can't be named."""
+        out = git(["fsck", "--connectivity-only", "--no-dangling"], env=env, check=False)
+        ids = set()
+        for line in (out.stdout + out.stderr).decode(errors="replace").splitlines():
+            parts = line.split()
+            if len(parts) == 3 and parts[0] == "missing":
+                ids.add(parts[2])
+        found = {i: [] for i in ids}
+        left = set(ids)
+        for tree in dict.fromkeys(r.get("tree") or r.get("commit") for r in self.records()):
+            if not left:
+                break
+            if not tree:
+                continue
+            listed = git(["ls-tree", "-r", "-z", "--full-tree", tree], env=env, check=False)
+            if listed.returncode != 0:
+                continue  # a tree object itself is among the missing
+            here = set()
+            for entry in listed.stdout.decode("utf-8", "surrogateescape").split("\0"):
+                meta, _, name = entry.partition("\t")
+                sha = meta.split()[-1] if meta else ""
+                if sha in left:  # the same contents can sit at several paths (empty files, copies)
+                    found[sha].append(name)
+                    here.add(sha)
+            left -= here
+        return found
+
+    def _rebuild_lost(self, lost: dict) -> dict:
+        """Write back any lost version that a file on disk still has the exact contents of.
+        Returns what is still lost, as {object id: first path}."""
+        still = {}
+        for sha, names in lost.items():
+            if not any(self._rewrite(sha, name) for name in names):
+                still[sha] = names[0] if names else ""
+        return still
+
+    def _rewrite(self, sha: str, name: str) -> bool:
+        """Store the file's present contents if they are the lost version `sha`."""
+        target = self.root / name
+        if target.is_symlink():  # git keeps a link as a blob holding its target
+            data = os.fsencode(os.readlink(target)).replace(os.sep.encode(), b"/")
+            return self._hash_matches(sha, ["--stdin"], self.env, data)
+        if not target.is_file():
+            return False
+        args = ["--path=" + name, "--", str(target)]
+        if self._hash_matches(sha, args, self.env):
+            return True
+        # the borrowed version was written by the project's git, which may store CRLF files as LF
+        # (core.autocrlf, text attributes); ours stores files raw. Convert here instead of asking
+        # git to under the project's settings: those can name filter commands, and nothing from
+        # the project's config may run in this background pass.
+        try:
+            if target.stat().st_size > 64 * 1024 * 1024:
+                return False
+            data = target.read_bytes()
+        except OSError:
+            return False
+        return b"\r\n" in data and self._hash_matches(sha, ["--stdin"], self.env, data.replace(b"\r\n", b"\n"))
+
+    def _hash_matches(self, sha: str, args: list, env: dict, data: bytes = None) -> bool:
+        same = git(["hash-object", *args], env=env, cwd=self.root, input=data, check=False)
+        if same.returncode != 0 or same.stdout.decode().strip() != sha:
+            return False
+        return git(["hash-object", "-w", *args], env=env, cwd=self.root, input=data, check=False).returncode == 0
 
     def _drop_old_turns(self, cutoff: float) -> int:
         """Drop whole turns that ended before cutoff (half a turn can't be undone). Under the lock."""
